@@ -17,6 +17,8 @@ from urllib.parse import unquote, urlsplit
 
 from knowledge import KnowledgeService, LookupValidationError
 from llm_report import OpenAICompatibleLLM, generate_report
+from ml_rag_pipeline import run_ml_rag_pipeline
+from ml_triage import MLTriage
 from rag import RagIndex, seed_documents
 
 MAX_BODY_BYTES = 1024 * 1024
@@ -85,6 +87,9 @@ class ApiApplication:
         findings_provider: Optional[Callable[[int], List[Dict[str, Any]]]] = None,
         database_path: str = "data/lifecycle.db",
         api_token: Optional[str] = None,
+        ml_triage: Optional[MLTriage] = None,
+        ml_model_path: Optional[str] = None,
+        knowledge_updater: Any = None,
     ):
         self.knowledge = knowledge or KnowledgeService()
         self._rag_index = rag_index
@@ -98,6 +103,9 @@ class ApiApplication:
             if api_token is not None
             else os.environ.get("AI_LOOK_API_TOKEN", "").strip() or None
         )
+        self.ml_triage = ml_triage
+        self.ml_model_path = ml_model_path
+        self.knowledge_updater = knowledge_updater
 
     @property
     def rag_index(self) -> RagIndex:
@@ -165,6 +173,33 @@ class ApiApplication:
                     query,
                     top_k=int(payload.get("top_k") or 5),
                     method=str(payload.get("method") or "hybrid_rerank"),
+                )
+            if method == "GET" and path == "/v1/knowledge/status":
+                if self.knowledge_updater is None:
+                    return 200, {"configured": False}
+                return 200, {"configured": True, **self.knowledge_updater.status()}
+            if method == "POST" and path == "/v1/pipeline/report":
+                findings = payload.get("findings")
+                if not isinstance(findings, list) or len(findings) > 100:
+                    return 400, {"error": "findings_must_be_list_of_at_most_100"}
+                use_ml = bool(payload.get("use_ml", False))
+                triage = self.ml_triage
+                if use_ml and triage is None and self.ml_model_path:
+                    triage = MLTriage.try_from_path(self.ml_model_path)
+                llm = self.llm if payload.get("use_llm") else OpenAICompatibleLLM(enabled=False)
+                return 200, run_ml_rag_pipeline(
+                    findings,
+                    coverage=payload.get("coverage") or [],
+                    rag_index=self.rag_index,
+                    knowledge=self.knowledge,
+                    llm=llm,
+                    ml_triage=triage,
+                    use_ml=use_ml,
+                    use_rag=bool(payload.get("use_rag", True)),
+                    enrich=bool(payload.get("enrich", True)),
+                    language=str(payload.get("language") or "en"),
+                    audience=str(payload.get("audience") or "technical"),
+                    top_k=max(1, min(50, int(payload.get("top_k") or 5))),
                 )
             if method == "POST" and path == "/v1/report":
                 findings = payload.get("findings")

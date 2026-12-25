@@ -37,6 +37,8 @@ data/bigdata/
 
 # Sprint 5 local knowledge cache / RAG index / private data archives
 data/knowledge-cache/
+data/knowledge-updates/
 data/rag-index.json
+data/rag-index.json.*
 *.tar.gz
 *.zip

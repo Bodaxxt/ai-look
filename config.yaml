@@ -25,6 +25,8 @@ ml:
 
 knowledge:
   cache_dir: data/knowledge-cache
+  update_dir: data/knowledge-updates
+  update_limit_per_source: 100
   ttl_seconds: 86400
   kev_ttl_seconds: 21600
   timeout_seconds: 20

@@ -191,6 +191,55 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--use-llm", action="store_true", help="Use configured LLM; template fallback on validation failure")
     report.add_argument("--output", help="Write report JSON to this path")
 
+    pipeline_report = subparsers.add_parser(
+        "pipeline-report",
+        help="Run ML-guided RAG + authoritative enrichment + validated report",
+    )
+    pipeline_report.add_argument("--input", required=True, help="Findings JSON list or scan report object")
+    pipeline_report.add_argument("--ml", action="store_true", help="Enable advisory ML-guided retrieval")
+    pipeline_report.add_argument("--ml-model", help="ML JSON artifact path (default from config)")
+    pipeline_report.add_argument("--no-rag", action="store_true", help="Disable RAG retrieval")
+    pipeline_report.add_argument("--no-enrich", action="store_true", help="Disable authoritative lookup enrichment")
+    pipeline_report.add_argument("--index", help="RAG index path")
+    pipeline_report.add_argument("--top-k", type=int)
+    pipeline_report.add_argument("--language", choices=("en", "ar"), default="en")
+    pipeline_report.add_argument("--audience", choices=("technical", "executive"), default="technical")
+    pipeline_report.add_argument("--offline", action="store_true", help="Knowledge lookup cache only")
+    pipeline_report.add_argument("--use-llm", action="store_true", help="Use configured LLM; disabled by default")
+    pipeline_report.add_argument("--output", help="Write pipeline JSON to this path")
+
+    ml_rag_benchmark = subparsers.add_parser(
+        "ml-rag-benchmark", help="Benchmark generic vs ML-guided RAG retrieval"
+    )
+    ml_rag_benchmark.add_argument("--index", help="RAG index path (default seed benchmark index)")
+    ml_rag_benchmark.add_argument("--json", dest="json_path")
+
+    knowledge_update = subparsers.add_parser(
+        "knowledge-update", help="Incrementally update local RAG knowledge from official feeds"
+    )
+    knowledge_update.add_argument(
+        "--sources", default="nvd,kev,epss,osv,cwe",
+        help="Comma-separated sources: nvd,kev,epss,osv,cwe",
+    )
+    knowledge_update.add_argument("--limit", type=int, help="Maximum records per source")
+    knowledge_update.add_argument("--index", help="RAG index path")
+    knowledge_update.add_argument("--update-dir", help="Local update state/document directory")
+    knowledge_update.add_argument("--offline", action="store_true", help="Do not fetch; report offline status")
+    knowledge_update.add_argument("--dry-run", action="store_true", help="Fetch/validate without publishing or advancing watermarks")
+    knowledge_update.add_argument("--json", dest="json_path")
+
+    knowledge_status = subparsers.add_parser(
+        "knowledge-status", help="Show knowledge updater state and index status"
+    )
+    knowledge_status.add_argument("--index", help="RAG index path")
+    knowledge_status.add_argument("--update-dir", help="Local update state/document directory")
+
+    knowledge_rollback = subparsers.add_parser(
+        "knowledge-rollback", help="Rollback RAG index to the previous published version"
+    )
+    knowledge_rollback.add_argument("--index", help="RAG index path")
+    knowledge_rollback.add_argument("--update-dir", help="Local update state/document directory")
+
     serve = subparsers.add_parser("serve", help="Serve local JSON API (no frontend/dashboard)")
     serve.add_argument("--host")
     serve.add_argument("--port", type=int)
@@ -219,6 +268,23 @@ def _load_rag_index(settings, index_path=None):
     if path.is_file():
         return RagIndex.load(path)
     return RagIndex.build(seed_documents())
+
+
+def _knowledge_updater(settings, *, index_path=None, update_dir=None):
+    from knowledge_update import KnowledgeUpdater
+    from rag import documents_from_markdown, seed_documents
+    base_by_id = {}
+    project_paths = sorted(Path("docs").glob("*.md")) + [Path("README.md")]
+    for doc in seed_documents() + documents_from_markdown(project_paths):
+        base_by_id[doc["id"]] = doc
+    return KnowledgeUpdater(
+        index_path=index_path or settings.rag.index_path,
+        update_dir=update_dir or settings.knowledge.update_dir,
+        base_documents=list(base_by_id.values()),
+        timeout=settings.knowledge.timeout_seconds,
+        proxy=settings.knowledge.proxy,
+        min_interval_seconds=settings.knowledge.min_interval_seconds,
+    )
 
 
 def _llm_adapter(settings):
@@ -528,6 +594,77 @@ async def _run(args: argparse.Namespace) -> int:
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
 
+    if args.command == "pipeline-report":
+        from ml_rag_pipeline import run_ml_rag_pipeline
+        from ml_triage import MLTriage
+        from llm_report import OpenAICompatibleLLM
+        payload = json.loads(Path(args.input).read_text(encoding="utf-8"))
+        if isinstance(payload, list):
+            findings, coverage = payload, []
+        elif isinstance(payload, dict):
+            findings = payload.get("findings") or payload.get("candidates") or []
+            coverage = payload.get("coverage") or payload.get("coverage_records") or []
+        else:
+            print("Pipeline input must be a JSON list or object", file=sys.stderr)
+            return 2
+        use_ml = bool(args.ml or settings.ml.enabled)
+        triage = MLTriage.try_from_path(settings.ml.model_path) if use_ml else None
+        if use_ml and triage is None:
+            print("warning: ML model unavailable; continuing without ML guidance", file=sys.stderr)
+        result = run_ml_rag_pipeline(
+            findings,
+            coverage=coverage,
+            rag_index=_load_rag_index(settings, args.index),
+            knowledge=_knowledge_service(settings, offline=args.offline),
+            llm=_llm_adapter(settings) if args.use_llm else OpenAICompatibleLLM(enabled=False),
+            ml_triage=triage,
+            use_ml=use_ml,
+            use_rag=not args.no_rag,
+            enrich=not args.no_enrich,
+            language=args.language,
+            audience=args.audience,
+            top_k=args.top_k or settings.rag.top_k,
+        )
+        if args.output:
+            _write_json(args.output, result)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.command == "ml-rag-benchmark":
+        from ml_rag_pipeline import benchmark_ml_rag
+        from rag import RagIndex, seed_documents
+        index = (
+            RagIndex.build(seed_documents()) if not args.index
+            else _load_rag_index(settings, args.index)
+        )
+        result = benchmark_ml_rag(index, top_k=settings.rag.top_k)
+        if args.json_path:
+            _write_json(args.json_path, result)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.command in {"knowledge-update", "knowledge-status", "knowledge-rollback"}:
+        updater = _knowledge_updater(
+            settings, index_path=args.index, update_dir=args.update_dir
+        )
+        if args.command == "knowledge-status":
+            from knowledge_update import schedule_instructions
+            result = {**updater.status(), "schedule": schedule_instructions()}
+        elif args.command == "knowledge-rollback":
+            result = updater.rollback()
+        else:
+            sources = [item.strip() for item in args.sources.split(",") if item.strip()]
+            result = updater.update(
+                sources=sources,
+                limit_per_source=args.limit or settings.knowledge.update_limit_per_source,
+                offline=args.offline,
+                dry_run=args.dry_run,
+            )
+            if args.json_path:
+                _write_json(args.json_path, result)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0 if result.get("ok", result.get("rolled_back", True)) else 2
+
     if args.command == "serve":
         from api_server import ApiApplication, serve as serve_api
         app = ApiApplication(
@@ -536,6 +673,10 @@ async def _run(args: argparse.Namespace) -> int:
             llm=_llm_adapter(settings),
             database_path=settings.database.path,
             api_token=settings.api.get_api_token(),
+            ml_model_path=settings.ml.model_path,
+            knowledge_updater=_knowledge_updater(
+                settings, index_path=args.index or settings.rag.index_path
+            ),
         )
         serve_api(app, host=args.host or settings.api.host, port=args.port or settings.api.port)
         return 0

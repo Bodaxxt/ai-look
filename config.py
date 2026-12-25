@@ -123,6 +123,8 @@ class KnowledgeConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     cache_dir: str = Field(default="data/knowledge-cache", min_length=1)
+    update_dir: str = Field(default="data/knowledge-updates", min_length=1)
+    update_limit_per_source: int = Field(default=100, ge=1, le=2000)
     ttl_seconds: float = Field(default=86400.0, gt=0.0, le=30 * 86400.0)
     kev_ttl_seconds: float = Field(default=21600.0, gt=0.0, le=7 * 86400.0)
     timeout_seconds: float = Field(default=20.0, gt=0.0, le=120.0)
