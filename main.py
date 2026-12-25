@@ -128,6 +128,22 @@ def build_parser() -> argparse.ArgumentParser:
     predict = subparsers.add_parser("predict-ml", help="Predict class/CWE suggestions for text")
     predict.add_argument("text")
     predict.add_argument("--model", default="models/ml_triage.json")
+
+    audit_big = subparsers.add_parser(
+        "audit-bigdata", help="Audit merged Sprint 4.1 corpus sources")
+    audit_big.add_argument("--data-dir", default="data/bigdata")
+    audit_big.add_argument("--download", action="store_true",
+                           help="Download pinned sources and verify hashes")
+    audit_big.add_argument("--json", dest="json_path")
+
+    train_big = subparsers.add_parser(
+        "train-ml-big", help="Benchmark many ML models on the merged corpus")
+    train_big.add_argument("--data-dir", default="data/bigdata")
+    train_big.add_argument("--download", action="store_true")
+    train_big.add_argument("--metrics-json", default="docs/sprint4-1-metrics.json")
+    train_big.add_argument("--export", action="store_true",
+                           help="Export winner artifact (only after checking it beats the shipped model)")
+    train_big.add_argument("--output", default="models/ml_triage.json")
     return parser
 
 
@@ -221,6 +237,33 @@ async def _run(args: argparse.Namespace) -> int:
         summary["csv"] = result.csv_path
         print(json.dumps(summary, indent=2))
         return 1 if args.fail_on_findings and result.report["present_findings"] else 0
+
+    if args.command in {"audit-bigdata", "train-ml-big"}:
+        from ml_bigdata import build_corpus, download_sources, export_winner_artifact, run_big_benchmark
+        if args.download:
+            print(json.dumps(download_sources(args.data_dir), indent=2))
+        if args.command == "audit-bigdata":
+            records, audit = build_corpus(args.data_dir)
+            corpus_path = Path(args.data_dir) / "corpus_labeled.jsonl"
+            with corpus_path.open("w", encoding="utf-8") as handle:
+                for record in records:
+                    handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            (Path(args.data_dir) / "corpus_audit.json").write_text(
+                json.dumps(audit, indent=1, ensure_ascii=False), encoding="utf-8")
+            if args.json_path:
+                destination = Path(args.json_path); destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_text(json.dumps(audit, indent=1, ensure_ascii=False), encoding="utf-8")
+            print(json.dumps({"labeled_records": len(records), "stages": audit["stages"],
+                              "leakage": audit["leakage"]}, indent=2))
+            return 0
+        result = run_big_benchmark(args.data_dir, args.metrics_json)
+        summary = {"winner": result["winner"], "best_config": result["best_config"],
+                   "test_results": result["test_results"], "metrics_json": args.metrics_json}
+        if args.export:
+            summary["artifact"] = export_winner_artifact(
+                args.data_dir, args.metrics_json, args.output)
+        print(json.dumps(summary, indent=2))
+        return 0
 
     if args.command in {"audit-dataset", "train-ml", "evaluate-ml", "ml-benchmark", "predict-ml"}:
         from ml_training import audit_dataset, download_dataset, evaluate_artifact, train_and_evaluate

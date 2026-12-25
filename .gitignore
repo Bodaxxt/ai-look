@@ -31,3 +31,6 @@ report_*.csv
 
 # Downloaded ML datasets (pinned + hash-verified by train-ml --download)
 data/offseccyber/
+
+# Sprint 4.1 merged corpus raw data (pinned + hash-verified)
+data/bigdata/

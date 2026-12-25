@@ -1,5 +1,7 @@
 # Sprint 4 — Classical ML Triage
 
+> Sprint 4.1 update: the shipped artifact is now the merged-corpus model documented in [`sprint4-1-bigdata-ml.md`](sprint4-1-bigdata-ml.md). This file remains the Sprint 4 baseline/safety record.
+
 Sprint 4 adds advisory classical ML. Deterministic verification remains the
 authority: ML cannot confirm or discard a finding, cannot cancel a confirmed
 finding, and cannot change status, CWE, CVSS, severity, target, parameter, or

@@ -222,12 +222,18 @@ Train/evaluate optional classical ML triage and enable it per scan:
 .venv\Scripts\python.exe -m pip install -r requirements-ml.txt
 .venv\Scripts\python.exe main.py audit-dataset --download
 .venv\Scripts\python.exe main.py train-ml
+.venv\Scripts\python.exe main.py audit-bigdata --download
+.venv\Scripts\python.exe main.py train-ml-big
 .venv\Scripts\python.exe main.py ml-benchmark
 .venv\Scripts\python.exe main.py scan-code <path> --ml
 ```
 
-See [`docs/sprint4-ml-triage.md`](docs/sprint4-ml-triage.md) for dataset,
-safety, artifact, and false-positive-model limitations.
+See [`docs/sprint4-ml-triage.md`](docs/sprint4-ml-triage.md) for the original
+dataset/safety contract and
+[`docs/sprint4-1-bigdata-ml.md`](docs/sprint4-1-bigdata-ml.md) for the merged
+389,643-record corpus, model benchmark, and shipped
+`merged-corpus-tfidf-classical-v2` artifact. `train-ml-big --export` overwrites
+the artifact and should only be used after checking held-out results.
 
 Run a bounded authorized scan. `--authorized` is required; without it the CLI
 fails before network access. Scope defaults to the target host and port only:
@@ -287,7 +293,7 @@ The suite covers Core lifecycle behavior, adapter contracts, scope enforcement, 
 - SSRF requires an owned allowlisted callback receiver and bounded interaction wait before controlled verification.
 - LFI requires a test-owned temporary sentinel file and verification limited to that fixture.
 - Command Injection requires a controlled fixture with a bounded deterministic signal; arbitrary commands are not sent.
-- Sprint 2 exposes a CLI, bounded same-origin crawler, WAF/fingerprint observation, SQLi/XSS verification for GET query inputs, and JSON/CSV reports. Sprint 3 adds offline Python SAST and local-advisory SCA on the unified lifecycle. Sprint 4 adds optional advisory classical-ML triage; its false-positive model is experimental and lab-trained, not production evidence. It does not expose a service API, authenticated scanning, POST verification, active SSRF/LFI/command-injection verification, multi-language SAST, full cross-file taint analysis, or live OSV/NVD lookup.
+- Sprint 2 exposes a CLI, bounded same-origin crawler, WAF/fingerprint observation, SQLi/XSS verification for GET query inputs, and JSON/CSV reports. Sprint 3 adds offline Python SAST and local-advisory SCA on the unified lifecycle. Sprint 4 adds optional advisory classical-ML triage and Sprint 4.1 replaces its artifact with a merged-corpus model (389,643 labeled records after dedup); its false-positive model remains experimental and lab-trained, not production evidence. It does not expose a service API, authenticated scanning, POST verification, active SSRF/LFI/command-injection verification, multi-language SAST, full cross-file taint analysis, or live OSV/NVD lookup.
 
 ## Roadmap
 
