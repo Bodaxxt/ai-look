@@ -113,13 +113,16 @@ Phase 5 design, security boundaries, independent review results, and validation 
 ├── docs/
 │   ├── phase4-audit.md
 │   ├── phase5-audit.md
-│   └── phase6-audit.md
-├── _legacy/                      # Archived historical regression test
+│   ├── phase6-audit.md
+│   └── sprint1-integration.md
+├── _legacy/                      # Archived historical regression test (excluded via pytest.ini testpaths)
 ├── mobile/                       # Project placeholder
 ├── notification/                 # In-process event bus
 ├── reporting/                    # JSON and CSV report exporters
 ├── tests/                         # Unit, regression, and controlled integration tests
 ├── website/                       # Project placeholder
+├── ai_security.py                # Untrusted evidence prep, injection flags, strict LLM JSON validator
+├── config.py                     # YAML settings loader and Pydantic validator
 ├── config.yaml
 ├── core_engine.py
 ├── main.py
@@ -134,6 +137,7 @@ Phase 5 design, security boundaries, independent review results, and validation 
 - `httpx` / `httpcore` for asynchronous HTTP transport
 - Playwright with a separately installed Chromium runtime for isolated Phase 6 verification
 - Pydantic models for structured data
+- `PyYAML` for validated configuration loading (`config.yaml`)
 - `aiosqlite` for asynchronous SQLite persistence
 - `pytest` and `pytest-asyncio` for tests
 
@@ -158,28 +162,71 @@ Phase 6 uses the pinned Playwright package and a separate Chromium download. Ins
 python -m playwright install chromium
 ```
 
+On Linux:
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+python -m playwright install chromium
+# If your distribution needs browser system libraries:
+python -m playwright install-deps chromium
+```
+
 ## Configuration
 
-`config.yaml` contains development defaults for the application name, log level, database path, local AI endpoint and model name, scan concurrency, timeout, and scope-respect setting. AI is disabled by default. The current `main.py` does not yet load this YAML file, so these values are configuration examples rather than a fully wired runtime configuration interface.
+`config.yaml` is loaded and validated by [`config.py`](config.py) (`load_settings`) and wired into [`main.py`](main.py) via `FindingsPipeline.from_settings(settings)`:
 
-No environment variables are required by the current entry point. Do not put credentials or API keys in `config.yaml`; use deployment-specific secret management when an AI service is connected.
+- `app.name`, `app.environment`, `app.log_level`: application metadata and Python logging level.
+- `database.path`: SQLite database path (parent directory is created automatically).
+- `ai.enabled`, `ai.base_url`, `ai.model`, `ai.timeout_seconds`: AI analysis settings (`enabled: false` by default; when disabled, no `httpx.AsyncClient` or network connection is created).
+- `ai.trust_env` (default `false`) and `ai.proxy` (default `null`): `AIAnalysisLayer` disables environment proxy inheritance by default so `HTTP_PROXY`/`HTTPS_PROXY` cannot hijack or break local LLM connections unless explicitly configured.
+- `scan.max_concurrency`, `scan.request_timeout_seconds`, `scan.respect_scope`: bounded scan and AI concurrency settings.
+- `scan.browser_disable_sandbox_for_dev` (default `false`): **dev-only opt-in** for unprivileged containers where Chromium's sandbox cannot start. Leave `false` in production and for untrusted targets.
+
+Do **not** put credentials or API keys in `config.yaml` (`config.py` rejects secret keys in YAML). If an authenticated AI endpoint is used, provide the key via the `AI_LOOK_AI_API_KEY` environment variable.
 
 ## Usage
 
-The current entry point only initializes and closes the Core Engine:
+Initialize the core only:
 
 ```powershell
 python main.py
 ```
 
-It does not start a scan. Assessment adapters are internal integration components and require a caller to provide authorized scope, a Phase 3 `RequestEngine`, scan identity, and (for multi-adapter runs) one shared `BudgetManager` instance.
+Run the loopback lab benchmark (no external target):
+
+```powershell
+.venv\Scripts\python.exe main.py benchmark --json reports\benchmark.json
+```
+
+Run a bounded authorized scan. `--authorized` is required; without it the CLI
+fails before network access. Scope defaults to the target host and port only:
+
+```powershell
+.venv\Scripts\python.exe main.py scan https://example.test/ --authorized `
+  --max-pages 25 --max-depth 2 --max-requests 300 --max-seconds 180 `
+  --json reports\scan.json --csv reports\findings.csv
+```
+
+For an authorized local lab only, add `--allow-private-ips`. The crawler is
+same-origin and bounded by pages/depth/time; every request also reserves from
+the shared scan budget. SQLi/XSS verification currently supports discovered
+GET query inputs. POST forms are discovered and reported as skipped, not
+submitted.
 
 ## Testing
 
-Run the complete test suite from the repository root:
+Run the complete test suite from the repository root (`pytest.ini` sets `testpaths = tests` so `_legacy/` is excluded from collection):
 
 ```powershell
-python -m pytest tests/ -v
+python -m pytest -v
+```
+
+Run the Sprint 1 AI and configuration hardening tests:
+
+```powershell
+python -m pytest tests/test_sprint1_hardening.py -v
 ```
 
 Run the real-browser Phase 6 integration and security matrix:
@@ -188,7 +235,7 @@ Run the real-browser Phase 6 integration and security matrix:
 python -m pytest tests/test_phase6_xss_verification.py -v
 ```
 
-The browser tests use only controlled loopback fixtures. They require the pinned Playwright package and installed Chromium runtime.
+The browser tests use only controlled loopback fixtures. They require the pinned Playwright package and installed Chromium runtime. On Linux containers without user-namespace support, Chromium's default `chromium_sandbox=True` fails to launch and Phase 6 reports `outcome="BLOCKED"` with `failure_category="browser_unavailable"` (distinct from `verification_blocked` and `not_verified`).
 
 The suite covers Core lifecycle behavior, adapter contracts, scope enforcement, request safety and TLS, budget accounting, detector behavior, reporting, and controlled localhost integration through the real Phase 3 Request Engine. The Phase 5 validation run passed 51 focused Phase 5 tests and 294 total tests on Windows Python 3.10.11; compileall also passed. See the audit reports for baseline and Phase 5 details.
 
@@ -200,17 +247,18 @@ The suite covers Core lifecycle behavior, adapter contracts, scope enforcement, 
 - DNS results are validated and the selected address is pinned for transport.
 - Request and response sizes and timeouts are bounded; incomplete or undecoded responses cannot support negative detection claims.
 - Evidence redaction removes sensitive headers, common credential values, and configured secrets.
+- **AI safety contract:** evidence sent to `AIAnalysisLayer` is sanitized via `adapters/adapter2/redaction.py`, bounded in item count and character length, marked as `<untrusted_evidence>`, and scanned for heuristic prompt-injection telemetry flags (defense-in-depth signal only). LLM responses must pass strict `AIAnalysisDraft` JSON validation (`ai_security.py`); tool/action requests and any attempt to alter `status`, `severity`, `confidence`, `target`, `parameter`, `fingerprint`, `cwe_id`, or `cvss_score` are rejected while preserving the original `Finding` and setting `requires_human_review = True`.
 - Phase 6 browser traffic is fulfilled only from the shared scope-aware, DNS-pinned RequestEngine; redirects are stopped, WebSockets are blocked, and browser-side local storage is isolated to a fresh temporary context.
 - WAF probes are harmless. SSRF, LFI, and CMDi do not issue external, internal-service, system-file, or arbitrary-command probes.
 
 ## Current limitations
 
-- SQLi verification supports only conservative numeric and bare single-quoted string input grammars and Boolean controls. Other SQL contexts and DBMS products are unsupported; the controlled vulnerable and parameterized integration fixtures use SQLite. The explicit `AssessmentOrchestrator.assess_sqli()` entry point requires timing and UNION probes to be disabled, suppresses redirects per Phase 5 request, and is not automatically invoked by `main.py`.
+- SQLi verification supports only conservative numeric and bare single-quoted string input grammars and Boolean controls. Other SQL contexts and DBMS products are unsupported; the controlled vulnerable and parameterized integration fixtures use SQLite. The CLI invokes the explicit orchestrator with timing and UNION probes disabled.
 - Phase 6 supports reflected GET query inputs only when the inert marker is a uniquely parsed HTML body text node. Attribute, JavaScript-string, JSON, stored, blind, DOM-only, POST, and authenticated XSS verification are unsupported. Read [`docs/phase6-audit.md`](docs/phase6-audit.md) before invoking the explicit browser workflow.
 - SSRF requires an owned allowlisted callback receiver and bounded interaction wait before controlled verification.
 - LFI requires a test-owned temporary sentinel file and verification limited to that fixture.
 - Command Injection requires a controlled fixture with a bounded deterministic signal; arbitrary commands are not sent.
-- No user-facing scan CLI or service API is exposed. Browser verification and active SSRF, LFI, and command-injection verification remain deferred.
+- Sprint 2 exposes a CLI, bounded same-origin crawler, WAF/fingerprint observation, SQLi/XSS verification for GET query inputs, and JSON/CSV reports. It does not expose a service API, authenticated scanning, POST verification, or active SSRF/LFI/command-injection verification.
 
 ## Roadmap
 

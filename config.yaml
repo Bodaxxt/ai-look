@@ -10,8 +10,11 @@ ai:
   enabled: false
   base_url: http://127.0.0.1:8080/v1
   model: local
+  timeout_seconds: 60
+  trust_env: false
 
 scan:
   max_concurrency: 3
   request_timeout_seconds: 15
   respect_scope: true
+  browser_disable_sandbox_for_dev: false

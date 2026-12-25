@@ -25,4 +25,6 @@ htmlcov/
 *.sqlite3
 *.log
 report_scan_*.json
+report_*.json
+reports/
 report_*.csv

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import secrets
 from enum import Enum
@@ -110,6 +111,7 @@ class XSSVerificationReport(BaseModel):
     cleanup_completed: bool = False
     human_review_required: bool = True
     outcome: XSSVerificationOutcome
+    failure_category: Optional[str] = None
     reason: str
     additional_verification_requirements: str = (
         "controlled JavaScript execution in the exact candidate response, "
@@ -297,6 +299,7 @@ class XSSVerifier(BaseVulnerabilityAdapter):
         budget_manager,
         scan_id: str,
         max_concurrent_requests: int = 3,
+        disable_sandbox_for_dev: bool = False,
     ):
         if budget_manager is None:
             raise ValueError("XSSVerifier requires the scan's shared BudgetManager")
@@ -309,6 +312,7 @@ class XSSVerifier(BaseVulnerabilityAdapter):
             scan_id=scan_id,
             max_concurrent_requests=max_concurrent_requests,
         )
+        self._disable_sandbox_for_dev = bool(disable_sandbox_for_dev)
         self._records: List[XSSRequestRecord] = []
         self._redirects: List[XSSRedirectDecision] = []
         self._observed_http_requests: List[Tuple[str, str]] = []
@@ -398,6 +402,7 @@ class XSSVerifier(BaseVulnerabilityAdapter):
             return XSSVerificationReport(
                 **base,
                 outcome=XSSVerificationOutcome.BLOCKED,
+                failure_category="verification_blocked",
                 reason="candidate target was rejected by scope before browser startup",
             )
         if self.request_engine is None or not callable(
@@ -406,6 +411,7 @@ class XSSVerifier(BaseVulnerabilityAdapter):
             return XSSVerificationReport(
                 **base,
                 outcome=XSSVerificationOutcome.BLOCKED,
+                failure_category="verification_blocked",
                 reason="RequestEngine is unavailable; browser verification fails closed",
             )
 
@@ -446,12 +452,15 @@ class XSSVerifier(BaseVulnerabilityAdapter):
         token_hash = hashlib.sha256(self._proof_token.encode("ascii")).hexdigest()
         proof_match = bool(getattr(self, "_observed_proof", None) == self._proof_token)
         execution_observed = getattr(self, "_observed_proof", None) is not None
+        failure_category: Optional[str] = None
         if not self._browser_started:
             reason = "; ".join(self._incomplete_reasons) or "browser did not start"
             outcome = XSSVerificationOutcome.BLOCKED
+            failure_category = "browser_unavailable"
         elif not self._network_controls_enforced:
             reason = "required browser request controls were unavailable; verification failed closed"
             outcome = XSSVerificationOutcome.BLOCKED
+            failure_category = "verification_blocked"
         elif self._route_error:
             reason = f"browser network handler failed closed ({self._route_error})"
             outcome = XSSVerificationOutcome.INCONCLUSIVE
@@ -487,6 +496,7 @@ class XSSVerifier(BaseVulnerabilityAdapter):
                 "the controlled proof token did not execute in the browser"
             )
             outcome = XSSVerificationOutcome.NOT_VERIFIED
+            failure_category = "not_verified"
 
         base["response_content_type"] = self._main_content_type or content_type
         base.update({
@@ -494,7 +504,7 @@ class XSSVerifier(BaseVulnerabilityAdapter):
             "browser_started": self._browser_started,
             "isolated_context": self._context_created,
             "headless": self._browser_started,
-            "sandbox_enabled": self._browser_started,
+            "sandbox_enabled": self._browser_started and not self._disable_sandbox_for_dev,
             "network_controls_enforced": self._network_controls_enforced,
             "proxy_disabled": self._network_controls_enforced,
             "browser_dns_fallback_blocked": self._network_controls_enforced,
@@ -517,6 +527,7 @@ class XSSVerifier(BaseVulnerabilityAdapter):
         return XSSVerificationReport(
             **base,
             outcome=outcome,
+            failure_category=failure_category,
             reason=reason,
         )
 
@@ -530,9 +541,14 @@ class XSSVerifier(BaseVulnerabilityAdapter):
         browser = None
         context = None
         try:
+            if self._disable_sandbox_for_dev:
+                logging.getLogger(__name__).warning(
+                    "Chromium sandbox disabled via explicit dev opt-in; "
+                    "NOT safe for untrusted targets or production."
+                )
             browser = await playwright.chromium.launch(
                 headless=True,
-                chromium_sandbox=True,
+                chromium_sandbox=not self._disable_sandbox_for_dev,
                 timeout=_BROWSER_LAUNCH_TIMEOUT_MS,
                 args=[
                     "--disable-background-networking",

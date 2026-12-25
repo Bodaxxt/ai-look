@@ -24,6 +24,7 @@ def create_context(
     budget_manager: Any = None,
     coverage: Any = None,
     dedup_engine: Any = None,
+    browser_disable_sandbox_for_dev: bool = False,
 ) -> AdapterContext:
     """Runtime AdapterContext factory (Phase 2).
 
@@ -52,4 +53,5 @@ def create_context(
         budget_manager=budget_manager,
         coverage=cov,
         dedup_engine=dedup,
+        browser_disable_sandbox_for_dev=bool(browser_disable_sandbox_for_dev),
     )

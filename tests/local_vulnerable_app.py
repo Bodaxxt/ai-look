@@ -5,6 +5,7 @@ import html
 import json
 import re
 import sqlite3
+from contextlib import closing
 import tempfile
 import os
 import threading
@@ -52,6 +53,22 @@ class LocalVulnerableApp(BaseHTTPRequestHandler):
         with self.state["lock"]:
             self.state["request_values"].append(recorded_value)
 
+        if path in ("/", "/lab"):
+            return self._send(
+                200,
+                "<html><body>"
+                '<a href="/sqli/sqlite-vulnerable?id=1">vulnerable sqli</a>'
+                '<a href="/sqli/sqlite-safe?id=1">safe sqli</a>'
+                '<a href="/reflect?input=hello">vulnerable xss</a>'
+                '<a href="/reflect-safe?input=hello">safe xss</a>'
+                '<a href="https://outside.invalid/escape">external</a>'
+                '<form method="get" action="/reflect">'
+                '<input name="input" value="hello"><input type="submit"></form>'
+                '<form method="post" action="/lab/search">'
+                '<input name="q" value="fixture"><input type="submit"></form>'
+                "</body></html>",
+                {"Server": "nginx", "X-Powered-By": "Express"},
+            )
         if path == "/reflect":
             return self._send(200, f"<html><body>{value}</body></html>")
         if path == "/reflect-safe":
@@ -285,11 +302,26 @@ class LocalVulnerableApp(BaseHTTPRequestHandler):
             )
         return self._send(404, "not found")
 
+    def do_POST(self):
+        with self.state["lock"]:
+            self.state["request_count"] += 1
+        parsed = urlparse(self.path)
+        length = min(int(self.headers.get("Content-Length") or 0), 65536)
+        body = self.rfile.read(length).decode("utf-8", errors="replace")
+        values = parse_qs(body, keep_blank_values=True)
+        if parsed.path == "/lab/search":
+            value = values.get("q", [""])[0]
+            return self._send(
+                200,
+                f"<html><body>results for {html.escape(value, quote=True)}</body></html>",
+            )
+        return self._send(404, "not found")
+
 
 def start_server():
     database = tempfile.NamedTemporaryFile(prefix="ailook-sqli-", suffix=".sqlite", delete=False)
     database.close()
-    with sqlite3.connect(database.name) as connection:
+    with closing(sqlite3.connect(database.name)) as connection, connection:
         connection.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
         connection.execute("INSERT INTO users(id, name) VALUES (1, 'fixture-user')")
         connection.execute("INSERT INTO users(id, name) VALUES (2, 'fixtureuser')")
@@ -307,5 +339,29 @@ def start_server():
     }
     handler = type("FixtureHandler", (LocalVulnerableApp,), {"db_path": database.name, "state": state})
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    # Windows cannot unlink the SQLite fixture while a handler thread still
+    # owns a connection. Non-daemon handler threads make server_close() wait
+    # for in-flight requests instead of racing fixture teardown.
+    server.daemon_threads = False
+    server.block_on_close = True
     server.db_path = database.name
     return server
+
+
+def close_server(server, thread=None) -> None:
+    """Stop a fixture server and remove its SQLite file without WinError 32."""
+    server.shutdown()
+    server.server_close()
+    if thread is not None:
+        thread.join(timeout=5)
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            os.unlink(server.db_path)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)

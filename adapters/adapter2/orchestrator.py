@@ -54,7 +54,7 @@ class AssessmentResult:
 class AssessmentOrchestrator:
     """Accumulate adapter observations and send only Core Findings to Core."""
 
-    def __init__(self, context: AdapterContext, findings_pipeline, reporter=None):
+    def __init__(self, context: AdapterContext, findings_pipeline, reporter=None, *, browser_disable_sandbox_for_dev=None):
         if not isinstance(context.coverage, CoverageCollector):
             raise TypeError("AssessmentOrchestrator requires the shared CoverageCollector")
         if context.coverage.scan_id != context.scan_id:
@@ -62,6 +62,15 @@ class AssessmentOrchestrator:
         if not context.scan_id or not context.project_id or not context.target_url:
             raise ValueError("assessment context requires project, scan, and target identity")
         self.context = context
+        if browser_disable_sandbox_for_dev is None:
+            browser_disable_sandbox_for_dev = getattr(
+                context, "browser_disable_sandbox_for_dev", False
+            )
+            if not browser_disable_sandbox_for_dev:
+                browser_disable_sandbox_for_dev = getattr(
+                    findings_pipeline, "browser_disable_sandbox_for_dev", False
+                )
+        self.browser_disable_sandbox_for_dev = bool(browser_disable_sandbox_for_dev)
         self.pipeline = findings_pipeline
         self.reporter = reporter
         self._raw_findings: Dict[str, Finding] = {}
@@ -196,12 +205,13 @@ class AssessmentOrchestrator:
         outcome: TestOutcome,
         reason: str,
         family: str,
+        target_url: Optional[str] = None,
     ) -> None:
         self.context.coverage.record(
             input_id=parameter or "SQLI",
             test_family=family,
             outcome=outcome,
-            target=self.context.target_url,
+            target=target_url or self.context.target_url,
             finding_type="SQL_INJECTION",
             parameter=parameter,
             method="GET",
@@ -215,15 +225,17 @@ class AssessmentOrchestrator:
         parameter: str,
         outcome: SQLiVerificationOutcome,
         reason: str,
+        target_url: Optional[str] = None,
     ) -> SQLiVerificationReport:
+        target_url = target_url or self.context.target_url
         fingerprint = self.context.dedup_engine.fingerprint_for(
-            "GET", self.context.target_url, "SQL_INJECTION", parameter
+            "GET", target_url, "SQL_INJECTION", parameter
         )
         return SQLiVerificationReport(
             candidate_fingerprint=None,
             finding_fingerprint=fingerprint,
             finding_type="SQL_INJECTION",
-            target=redact_url(self.context.target_url),
+            target=redact_url(target_url),
             parameter=parameter,
             method="GET",
             technique="not_run",
@@ -244,6 +256,8 @@ class AssessmentOrchestrator:
         self,
         detector: SQLiDetector,
         parameters: Mapping[str, str],
+        *,
+        target_url: Optional[str] = None,
     ) -> List[SQLiVerificationReport]:
         """Run safe SQLi detection, verify its candidates, and gate promotion.
 
@@ -255,6 +269,7 @@ class AssessmentOrchestrator:
         """
         if self._finalized:
             raise RuntimeError("assessment has already been finalized")
+        target_url = target_url or self.context.target_url
         if not isinstance(detector, SQLiDetector):
             raise TypeError("detector must be an SQLiDetector")
         if not isinstance(parameters, Mapping):
@@ -286,11 +301,12 @@ class AssessmentOrchestrator:
                 report = self._input_report(
                     parameter_label, SQLiVerificationOutcome.NOT_TESTED,
                     "query parameter name is outside the supported grammar; no request was sent",
+                    target_url=target_url,
                 )
                 self._verification_reports[f"input:{report.finding_fingerprint}:{parameter_label}"] = report
                 new_reports.append(report)
                 self._record_sqli_coverage(parameter=parameter_label, outcome=TestOutcome.SKIPPED,
-                                           reason=report.reason, family="SQLI_VERIFICATION")
+                                           reason=report.reason, family="SQLI_VERIFICATION", target_url=target_url)
                 self._outcomes.append(TestOutcome.SKIPPED)
                 self._reasons.append(f"SQLI {parameter_label}: {report.reason}")
                 continue
@@ -299,6 +315,7 @@ class AssessmentOrchestrator:
                 report = self._input_report(
                     str(parameter), SQLiVerificationOutcome.NOT_TESTED,
                     "original value is outside the supported literal grammars; no request was sent",
+                    target_url=target_url,
                 )
                 self._verification_reports[f"input:{report.finding_fingerprint}:{parameter}"] = report
                 new_reports.append(report)
@@ -309,16 +326,17 @@ class AssessmentOrchestrator:
                 continue
             valid_parameters[str(parameter)] = original_value
 
-        if not SQLiVerifier._is_supported_target(self.context.target_url):
+        if not SQLiVerifier._is_supported_target(target_url):
             for parameter in valid_parameters:
                 report = self._input_report(
                     parameter, SQLiVerificationOutcome.NOT_TESTED,
                     "assessment target is not a supported query-free HTTP endpoint",
+                    target_url=target_url,
                 )
                 self._verification_reports[f"input:{report.finding_fingerprint}:{parameter}"] = report
                 new_reports.append(report)
                 self._record_sqli_coverage(parameter=parameter, outcome=TestOutcome.SKIPPED,
-                                           reason=report.reason, family="SQLI_VERIFICATION")
+                                           reason=report.reason, family="SQLI_VERIFICATION", target_url=target_url)
                 self._outcomes.append(TestOutcome.SKIPPED)
                 self._reasons.append(f"SQLI {parameter}: {report.reason}")
             return new_reports
@@ -326,15 +344,15 @@ class AssessmentOrchestrator:
         for parameter, original_value in valid_parameters.items():
             try:
                 result = await detector.scan_parameter_safe(
-                    self.context.target_url, parameter, original_value
+                    target_url, parameter, original_value
                 )
             except Exception as exc:
                 reason = f"SQLi detection failed: {type(exc).__name__}"
-                report = self._input_report(parameter, SQLiVerificationOutcome.ERROR, reason)
+                report = self._input_report(parameter, SQLiVerificationOutcome.ERROR, reason, target_url=target_url)
                 self._verification_reports[f"input:{report.finding_fingerprint}:{parameter}"] = report
                 new_reports.append(report)
                 self._record_sqli_coverage(parameter=parameter, outcome=TestOutcome.ERROR,
-                                           reason=reason, family="SQLI_DETECTION")
+                                           reason=reason, family="SQLI_DETECTION", target_url=target_url)
                 self._outcomes.append(TestOutcome.ERROR)
                 self._reasons.append(f"SQLI {parameter}: {reason}")
                 continue
@@ -347,14 +365,14 @@ class AssessmentOrchestrator:
                     outcome=result.coverage_outcome,
                     reason=result.reason,
                     family="SQLI_DETECTION",
-                )
+                target_url=target_url)
                 self._outcomes.append(result.coverage_outcome)
                 if result.reason:
                     self._reasons.append(f"SQLI {parameter}: {result.reason}")
                 continue
 
             for candidate in result.candidates:
-                if candidate.parameter != parameter or candidate.target != redact_url(self.context.target_url):
+                if candidate.parameter != parameter or candidate.target != redact_url(target_url):
                     raise ValueError("SQLi candidate identity does not match the scanned input")
                 if not is_sqli_finding_type(candidate.finding_type) or candidate.method.upper() != "GET":
                     raise ValueError("SQLiDetector returned an unsupported candidate identity")
@@ -370,7 +388,7 @@ class AssessmentOrchestrator:
                         outcome=TestOutcome.INCONCLUSIVE,
                         reason="SQLi detection produced an unverified candidate",
                         family="SQLI_DETECTION",
-                    )
+                    target_url=target_url)
                     report = await verifier.verify(stored_candidate, original_value)
                     self._verification_reports[candidate_id] = report
                 new_reports.append(report)
@@ -397,7 +415,7 @@ class AssessmentOrchestrator:
                     outcome=coverage_outcome,
                     reason=report.reason,
                     family="SQLI_VERIFICATION",
-                )
+                target_url=target_url)
                 self._outcomes.append(coverage_outcome)
         return new_reports
 
@@ -408,12 +426,13 @@ class AssessmentOrchestrator:
         outcome: TestOutcome,
         reason: str,
         family: str,
+        target_url: Optional[str] = None,
     ) -> None:
         self.context.coverage.record(
             input_id=parameter or "XSS",
             test_family=family,
             outcome=outcome,
-            target=self.context.target_url,
+            target=target_url or self.context.target_url,
             finding_type="XSS",
             parameter=parameter,
             method="GET",
@@ -427,24 +446,38 @@ class AssessmentOrchestrator:
         parameter: str,
         outcome: XSSVerificationOutcome,
         reason: str,
+        target_url: Optional[str] = None,
     ) -> XSSVerificationReport:
+        target_url = target_url or self.context.target_url
         finding_fingerprint = self.context.dedup_engine.fingerprint_for(
-            "GET", self.context.target_url, "XSS", parameter,
+            "GET", target_url, "XSS", parameter,
         )
         return XSSVerificationReport(
             candidate_fingerprint=None,
             finding_fingerprint=finding_fingerprint,
-            target=redact_url(self.context.target_url),
+            target=redact_url(target_url),
             parameter=parameter,
             outcome=outcome,
             reason=reason,
             cleanup_completed=True,
         )
 
+    def _make_xss_verifier(self, detector: XSSDetector) -> XSSVerifier:
+        return XSSVerifier(
+            detector.request_engine,
+            detector.scope_engine,
+            budget_manager=detector.budget_manager,
+            scan_id=detector.scan_id,
+            max_concurrent_requests=detector.max_concurrent_requests,
+            disable_sandbox_for_dev=self.browser_disable_sandbox_for_dev,
+        )
+
     async def assess_xss(
         self,
         detector: XSSDetector,
         parameters: Mapping[str, str],
+        *,
+        target_url: Optional[str] = None,
     ) -> List[XSSVerificationReport]:
         """Safely screen query parameters and verify only matching XSS candidates.
 
@@ -454,6 +487,7 @@ class AssessmentOrchestrator:
         """
         if self._finalized:
             raise RuntimeError("assessment has already been finalized")
+        target_url = target_url or self.context.target_url
         if not isinstance(detector, XSSDetector):
             raise TypeError("detector must be an XSSDetector")
         if not isinstance(parameters, Mapping):
@@ -477,6 +511,7 @@ class AssessmentOrchestrator:
                     parameter_label,
                     XSSVerificationOutcome.NOT_TESTED,
                     reason,
+                    target_url=target_url,
                 )
                 self._xss_verification_reports[
                     f"input:{report.finding_fingerprint}:{parameter_label}"
@@ -487,15 +522,16 @@ class AssessmentOrchestrator:
                     outcome=TestOutcome.SKIPPED,
                     reason=reason,
                     family="XSS_REFLECTION",
-                )
+                target_url=target_url)
                 self._outcomes.append(TestOutcome.SKIPPED)
                 self._reasons.append(f"XSS {parameter_label}: {reason}")
                 continue
 
-            if not detector._is_authorized(self.context.target_url, "GET"):
+            if not detector._is_authorized(target_url, "GET"):
                 reason = "assessment target was rejected by scope before XSS requests were sent"
                 report = self._xss_input_report(
                     str(parameter), XSSVerificationOutcome.BLOCKED, reason,
+                    target_url=target_url,
                 )
                 self._xss_verification_reports[
                     f"input:{report.finding_fingerprint}:{parameter}"
@@ -511,12 +547,13 @@ class AssessmentOrchestrator:
 
             try:
                 result = await detector.scan_parameter_safe(
-                    self.context.target_url, parameter,
+                    target_url, parameter,
                 )
             except Exception as exc:
                 reason = f"XSS reflection screen failed: {type(exc).__name__}"
                 report = self._xss_input_report(
                     str(parameter), XSSVerificationOutcome.ERROR, reason,
+                    target_url=target_url,
                 )
                 self._xss_verification_reports[
                     f"input:{report.finding_fingerprint}:{parameter}"
@@ -541,7 +578,7 @@ class AssessmentOrchestrator:
                     TestOutcome.ABSENT: XSSVerificationOutcome.INCONCLUSIVE,
                     TestOutcome.INCONCLUSIVE: XSSVerificationOutcome.INCONCLUSIVE,
                 }[result.coverage_outcome]
-                report = self._xss_input_report(str(parameter), outcome, result.reason)
+                report = self._xss_input_report(str(parameter), outcome, result.reason, target_url=target_url)
                 self._xss_verification_reports[
                     f"input:{report.finding_fingerprint}:{parameter}"
                 ] = report
@@ -566,7 +603,7 @@ class AssessmentOrchestrator:
                     raise TypeError("XSSDetector candidates must be DetectionCandidate values")
                 if (
                     not is_xss_finding_type(candidate.finding_type)
-                    or candidate.target != redact_url(self.context.target_url)
+                    or candidate.target != redact_url(target_url)
                     or candidate.parameter != parameter
                     or candidate.method.upper() != "GET"
                     or candidate.technique != "reflected-inert-marker-v1"
@@ -587,13 +624,7 @@ class AssessmentOrchestrator:
                     family="XSS_REFLECTION",
                 )
                 if prior_report is None:
-                    verifier = XSSVerifier(
-                        detector.request_engine,
-                        detector.scope_engine,
-                        budget_manager=detector.budget_manager,
-                        scan_id=detector.scan_id,
-                        max_concurrent_requests=detector.max_concurrent_requests,
-                    )
+                    verifier = self._make_xss_verifier(detector)
                     report = await verifier.verify(stored_candidate)
                 else:
                     report = prior_report
@@ -605,7 +636,7 @@ class AssessmentOrchestrator:
                 if report.outcome == XSSVerificationOutcome.VERIFIED:
                     if (
                         report.candidate_fingerprint != candidate_id
-                        or report.target != redact_url(self.context.target_url)
+                        or report.target != redact_url(target_url)
                         or report.parameter != parameter
                     ):
                         raise RuntimeError("verified XSS report does not match the stored candidate")

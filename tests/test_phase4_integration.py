@@ -16,7 +16,7 @@ from adapters.adapter2.framework import TestRequest
 from adapters.adapter2.orchestrator import AssessmentOrchestrator
 from core_engine import FindingsPipeline
 from reporting.reporter import Reporter
-from tests.local_vulnerable_app import start_server
+from tests.local_vulnerable_app import close_server, start_server
 
 
 @pytest.fixture
@@ -42,13 +42,7 @@ async def local_target():
         yield f"http://{host}:{port}", scope, engine, server
     finally:
         await engine.aclose()
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=2)
-        try:
-            os.unlink(server.db_path)
-        except FileNotFoundError:
-            pass
+        close_server(server, thread)
 
 
 @pytest.mark.asyncio

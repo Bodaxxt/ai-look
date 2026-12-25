@@ -1,0 +1,164 @@
+"""Application configuration loader and validator for AI Look."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Literal, Optional
+from urllib.parse import urlsplit
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+
+class ConfigError(ValueError):
+    """Raised when config.yaml is missing, malformed, or fails validation."""
+
+
+_FORBIDDEN_CONFIG_KEYS = frozenset({
+    "api_key",
+    "apikey",
+    "secret",
+    "client_secret",
+    "token",
+    "access_token",
+    "refresh_token",
+    "password",
+    "passwd",
+})
+
+
+class AppConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(default="AI Look", min_length=1)
+    environment: str = Field(default="development", min_length=1)
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _normalize_log_level(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().upper()
+        return value
+
+
+class DatabaseConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1)
+
+    @field_validator("path")
+    @classmethod
+    def _validate_path(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("database.path must not be empty")
+        return cleaned
+
+
+class AIConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    base_url: str = Field(default="http://127.0.0.1:8080/v1", min_length=1)
+    model: str = Field(default="local", min_length=1)
+    timeout_seconds: float = Field(default=60.0, gt=0.0, le=600.0)
+    trust_env: bool = False
+    proxy: Optional[str] = None
+
+    @field_validator("base_url")
+    @classmethod
+    def _validate_base_url(cls, value: str) -> str:
+        cleaned = value.strip()
+        parts = urlsplit(cleaned)
+        if parts.scheme not in {"http", "https"} or not parts.netloc:
+            raise ValueError("ai.base_url must be a valid http:// or https:// URL")
+        return cleaned
+
+    @field_validator("model")
+    @classmethod
+    def _validate_model(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("ai.model must not be empty")
+        return cleaned
+
+    @field_validator("proxy")
+    @classmethod
+    def _validate_proxy(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        parts = urlsplit(cleaned)
+        if parts.scheme not in {"http", "https", "socks5", "socks5h"} or not parts.netloc:
+            raise ValueError("ai.proxy must be a valid http(s):// or socks5:// URL")
+        return cleaned
+
+    @staticmethod
+    def get_api_key() -> Optional[str]:
+        """Read optional AI API key from environment only (never from config.yaml)."""
+        key = os.environ.get("AI_LOOK_AI_API_KEY", "").strip()
+        return key or None
+
+
+class ScanConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_concurrency: int = Field(default=3, ge=1, le=100)
+    request_timeout_seconds: float = Field(default=15.0, gt=0.0, le=300.0)
+    respect_scope: bool = True
+    browser_disable_sandbox_for_dev: bool = False
+
+
+class Settings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    app: AppConfig = Field(default_factory=AppConfig)
+    database: DatabaseConfig
+    ai: AIConfig = Field(default_factory=AIConfig)
+    scan: ScanConfig = Field(default_factory=ScanConfig)
+
+
+def _reject_secrets_in_raw_config(data: object, prefix: str = "") -> None:
+    if isinstance(data, dict):
+        for key, value in data.items():
+            key_str = str(key)
+            full_key = f"{prefix}.{key_str}" if prefix else key_str
+            if key_str.lower() in _FORBIDDEN_CONFIG_KEYS:
+                raise ConfigError(
+                    f"Secret key '{full_key}' must not be stored in config.yaml; "
+                    "use environment variable AI_LOOK_AI_API_KEY instead."
+                )
+            _reject_secrets_in_raw_config(value, full_key)
+    elif isinstance(data, list):
+        for idx, item in enumerate(data):
+            _reject_secrets_in_raw_config(item, f"{prefix}[{idx}]")
+
+
+def load_settings(path: str | Path = "config.yaml") -> Settings:
+    """Load and validate application settings from a YAML file."""
+    config_path = Path(path)
+    if not config_path.is_file():
+        raise ConfigError(f"Configuration file not found: {config_path}")
+
+    try:
+        raw_text = config_path.read_text(encoding="utf-8")
+        raw_data = yaml.safe_load(raw_text)
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"Invalid YAML in {config_path}: {exc}") from exc
+    except OSError as exc:
+        raise ConfigError(f"Failed to read {config_path}: {exc}") from exc
+
+    if not isinstance(raw_data, dict):
+        raise ConfigError(
+            f"Invalid configuration in {config_path}: top-level YAML value must be a mapping."
+        )
+
+    _reject_secrets_in_raw_config(raw_data)
+
+    try:
+        return Settings.model_validate(raw_data)
+    except ValidationError as exc:
+        raise ConfigError(f"Invalid configuration in {config_path}: {exc}") from exc

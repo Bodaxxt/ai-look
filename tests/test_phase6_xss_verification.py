@@ -24,7 +24,7 @@ from adapters.adapter2.xss_verification import (
 )
 from core_engine import Finding, FindingsPipeline, Severity
 from reporting.reporter import Reporter
-from tests.local_vulnerable_app import start_server
+from tests.local_vulnerable_app import close_server, start_server
 
 
 def _phase6_candidate(target, marker="AILOOKREFLECT" + "a" * 32, parameter="input"):
@@ -119,13 +119,7 @@ async def xss_lab(tmp_path, monkeypatch):
         for pipeline in pipelines:
             await pipeline.close()
         await engine.aclose()
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=2)
-        try:
-            os.unlink(server.db_path)
-        except FileNotFoundError:
-            pass
+        close_server(server, thread)
 
 
 @pytest.mark.asyncio

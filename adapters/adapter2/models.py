@@ -52,3 +52,4 @@ class AdapterContext(BaseModel):
     coverage: Any = None
     dedup_engine: Any = None
     budget_manager: Any = None
+    browser_disable_sandbox_for_dev: bool = False
