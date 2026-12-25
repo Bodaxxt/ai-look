@@ -1,0 +1,395 @@
+{
+  "archive_name": "ai-look-sprint4-1-data.tar.gz",
+  "created_at_utc": "2026-12-25T19:23:29Z",
+  "purpose": "Private local Sprint 4.1 raw/working data archive. Not for publication or redistribution before source license review.",
+  "model": {
+    "path": "models/ml_triage.json",
+    "bytes": 1374273,
+    "sha256": "018cd7041913d7cb4f144a0c21d1af5491b7c32e9a7f11ec60dad4934df81ef0",
+    "model_version": "merged-corpus-tfidf-classical-v2",
+    "class_features": 7672,
+    "cwe_features": 6503,
+    "previous_shipped_bytes": 1265701,
+    "previous_shipped_sha256": "afb0ff26e6dcb06c1813dbdb0bbe55d3b661f0d848295a49142d9d446cce3f87",
+    "test_evaluation": {
+      "new": {
+        "version": "merged-corpus-tfidf-classical-v2",
+        "class_test_finding": {
+          "records": 19342,
+          "labels": 35,
+          "accuracy": 0.80669,
+          "macro_f1": 0.713128,
+          "top3": 0.922707,
+          "top5": 0.953831,
+          "ece": 0.046001,
+          "brier": 0.28254,
+          "log_loss": 0.742237,
+          "runtime_ms_per_doc": 2.8678
+        },
+        "cwe_test_finding_all_cwe": {
+          "records": 19116,
+          "labels": 241,
+          "accuracy": 0.647207,
+          "macro_f1": 0.131761,
+          "top3": 0.755493,
+          "top5": 0.785468,
+          "ece": 0.125989,
+          "brier": 0.506329,
+          "log_loss": 5.695561,
+          "runtime_ms_per_doc": 2.8778
+        }
+      },
+      "shipped": {
+        "version": "offseccyber-tfidf-classical-v1",
+        "class_test_finding": {
+          "records": 19342,
+          "labels": 35,
+          "accuracy": 0.647038,
+          "macro_f1": 0.498354,
+          "top3": 0.778306,
+          "top5": 0.821063,
+          "ece": 0.080031,
+          "brier": 0.500534,
+          "log_loss": 1.598587,
+          "runtime_ms_per_doc": 3.0809
+        },
+        "cwe_test_finding_all_cwe": {
+          "records": 19116,
+          "labels": 241,
+          "accuracy": 0.475989,
+          "macro_f1": 0.073425,
+          "top3": 0.565024,
+          "top5": 0.589088,
+          "ece": 0.249049,
+          "brier": 0.775948,
+          "log_loss": 11.551696,
+          "runtime_ms_per_doc": 2.7987
+        }
+      }
+    },
+    "cwe_note": "CWE macro-F1 is over all 241 CWE labels present in test; shipped/new CWE heads only emit their trained label subsets, so unsupported tail CWEs score zero. Same denominator for both."
+  },
+  "corpus": {
+    "labeled_records": 389643,
+    "split_sizes": {
+      "train": 350688,
+      "valid": 19613,
+      "test": 19342
+    },
+    "sources": {
+      "offseccyber": {
+        "id": "PentesterFlow/OffsecCyber",
+        "revision": "e2aa04114f466659701cf999dfa27a2ebf7054ef",
+        "license": "Apache-2.0 distribution; underlying sources mixed, review before redistribution/commercial use",
+        "labels": "dataset class/CWE annotations (not authoritative ground truth)"
+      },
+      "pwn_scenarios": {
+        "id": "aeby/pwn-scenarios",
+        "revision": "a7f2c45f91c79c0afc61d85367a6799a68196f32",
+        "license": "CC-BY-4.0 (data); attribution required",
+        "labels": "normalized class + CWE per record; generic playbook text repeats across records"
+      },
+      "nvd": {
+        "id": "NVD CVE 2.0 annual feeds 2010-2026",
+        "revision": "feed files pinned by SHA-256 in audit JSON",
+        "license": "NVD terms of use; this product uses the NVD API/feeds but is not endorsed or certified by the NVD",
+        "labels": "CWE assignments from NVD records; class only via explicit CWE_TO_CLASS mapping"
+      },
+      "fenrir": {
+        "id": "AlicanKiraz0/Cybersecurity-Dataset-Fenrir-v2.1",
+        "revision": "fd7967ddda760281a2f01f4367f7b78bd128f3ec",
+        "license": "Apache-2.0",
+        "labels": "none; weak label only when user text explicitly names exactly one class"
+      },
+      "trendyol": {
+        "id": "Trendyol/Trendyol-Cybersecurity-Instruction-Tuning-Dataset",
+        "revision": "357544e7576607d88eaeac9b0adb07e9fd8bb2bb",
+        "license": "Apache-2.0",
+        "labels": "none; weak label only when user text explicitly names exactly one class"
+      }
+    },
+    "stages": {
+      "offseccyber": {
+        "raw": 60517,
+        "labeled": 57683,
+        "with_cwe": 57875
+      },
+      "pwn_scenarios": {
+        "raw": 37815,
+        "labeled": 22887,
+        "unmapped_class": 14928,
+        "with_cwe": 24848,
+        "unmapped_classes": {
+          "CTF Challenge Solving (General Process)": 8465,
+          "TryHackMe Room Solving (General Process)": 2828,
+          "HackTheBox Machine Solving (General Process)": 1671,
+          "Remote Code Execution (RCE)": 1598,
+          "Subdomain Takeover": 165,
+          "Price Oracle Manipulation": 90,
+          "Prompt Injection": 63,
+          "Unchecked External Call / Delegatecall Injection": 31,
+          "Reentrancy": 10,
+          "Front-Running / MEV Exploitation": 3,
+          "Data and Model Poisoning": 2,
+          "Excessive Agency": 1,
+          "Improper Output Handling": 1
+        }
+      },
+      "nvd": {
+        "raw": 412117,
+        "rejected": 18648,
+        "with_cwe": 353550,
+        "labeled": 326144,
+        "unmapped_cwe": 27406,
+        "unique_cve": 412117,
+        "top_unmapped_cwe": {
+          "CWE-266": 1400,
+          "CWE-427": 1219,
+          "CWE-693": 1026,
+          "CWE-617": 945,
+          "CWE-345": 885,
+          "CWE-312": 777,
+          "CWE-426": 698,
+          "CWE-674": 697,
+          "CWE-667": 695,
+          "CWE-754": 645,
+          "CWE-255": 555,
+          "CWE-1333": 554,
+          "CWE-451": 522,
+          "CWE-772": 496,
+          "CWE-755": 453,
+          "CWE-428": 446,
+          "CWE-248": 429,
+          "CWE-250": 419,
+          "CWE-407": 384,
+          "CWE-254": 371,
+          "CWE-1284": 368,
+          "CWE-665": 339,
+          "CWE-1236": 332,
+          "CWE-281": 324,
+          "CWE-922": 304
+        }
+      },
+      "fenrir": {
+        "raw": 99870,
+        "weak_labeled": 5550,
+        "unlabeled": 94320,
+        "parse_errors": 0
+      },
+      "trendyol": {
+        "raw": 53201,
+        "weak_labeled": 2474,
+        "unlabeled": 50727,
+        "parse_errors": 0
+      },
+      "pre_dedup_total": 499651,
+      "pre_dedup_labeled": 414738,
+      "dedup": {
+        "dropped_exact_duplicate": 22988,
+        "dropped_template_cluster": 6579,
+        "kept": 470084
+      },
+      "post_dedup_labeled": 389643,
+      "by_source_split": {
+        "offseccyber": {
+          "train": 51823,
+          "valid": 2891,
+          "test": 2891
+        },
+        "pwn_scenarios": {
+          "train": 20258,
+          "valid": 1163,
+          "test": 1169
+        },
+        "nvd": {
+          "train": 274651,
+          "valid": 15346,
+          "test": 15062
+        },
+        "fenrir": {
+          "train": 3956,
+          "test": 220,
+          "valid": 213
+        },
+        "trendyol": {}
+      },
+      "by_class": {
+        "memory_safety": 66573,
+        "xss": 59108,
+        "access_control": 52005,
+        "info_disclosure": 25362,
+        "auth": 22960,
+        "input_validation": 20422,
+        "sqli": 19969,
+        "pathtraver": 19547,
+        "cmdi": 17953,
+        "resource": 13956,
+        "csrf": 11942,
+        "ssrf": 7365,
+        "crypto_weak": 7257,
+        "codeinj": 5519,
+        "upload": 5242,
+        "deser": 4994,
+        "race": 4724,
+        "redirect": 3887,
+        "xxe": 2648,
+        "secrets": 2581,
+        "business_logic": 2492,
+        "tls_transport": 2228,
+        "supply_chain": 2226,
+        "smuggling": 1863,
+        "proto_pollution": 1485,
+        "ssti": 1459,
+        "clickjacking": 1448,
+        "cors": 1234,
+        "cache_poisoning": 266,
+        "misconfig": 236,
+        "graphql": 201,
+        "ldapi": 154,
+        "insecure_design": 140,
+        "oauth": 109,
+        "invalid_report": 88
+      },
+      "weak_labeled_kept": 4389
+    },
+    "leakage": {
+      "groups_in_multiple_splits": 0,
+      "exact_finding_hash_across_splits": 0
+    }
+  },
+  "files": [
+    {
+      "path": "corpus_audit.json",
+      "bytes": 4580,
+      "sha256": "98895f3eac7cb4fc46d920980b096db0ab82f2ceb84ab6d7a830e3ce3dd81c40"
+    },
+    {
+      "path": "corpus_labeled.jsonl",
+      "bytes": 575275916,
+      "sha256": "4b2352d4e94b71cd8e8a4571f04277f02b354658453fe9070daa6dcc8a0b353a"
+    },
+    {
+      "path": "fenrir/data.jsonl",
+      "bytes": 431213578,
+      "sha256": "791361709322a72e479c3c3aaec9538458128f8593572db65e6e61096b4cbc58"
+    },
+    {
+      "path": "nvd/nvdcve-2.0-2010.json.gz",
+      "bytes": 4360963,
+      "sha256": "937b8246f1811438c8b2ddf511f124a4c533c99d589b73e5e37e0b074fcd2040"
+    },
+    {
+      "path": "nvd/nvdcve-2.0-2011.json.gz",
+      "bytes": 4277152,
+      "sha256": "a100f298aba92931d2d138cdc5b377bd7bd145ad8e731e104db9f79c3c83d06c"
+    },
+    {
+      "path": "nvd/nvdcve-2.0-2012.json.gz",
+      "bytes": 4873249,
+      "sha256": "7aa3152fe6dc67671d0dafb7b821d6669b20b557dfc1029ae66469b55cb40d60"
+    },
+    {
+      "path": "nvd/nvdcve-2.0-2013.json.gz",
+      "bytes": 5803616,
+      "sha256": "e5f6d68a2a14b425f5413216baf6c4e617a300af83497f8017334838419b3b56"
+    },
+    {
+      "path": "nvd/nvdcve-2.0-2014.json.gz",
+      "bytes": 4552014,
+      "sha256": "fedf1605e5362360b44be1ec19fea8dc343d0366555f32740f3bc1212da9ed15"
+    },
+    {
+      "path": "nvd/nvdcve-2.0-2015.json.gz",
+      "bytes": 4214824,
+      "sha256": "28699b278b345e4a0a33cc12180b734586017cf6040dc11605553fde2f188b66"
+    },
+    {
+      "path": "nvd/nvdcve-2.0-2016.json.gz",
+      "bytes": 5172886,
+      "sha256": "afe56c850484091412183885a4070e6a41d6b867d7793d7a7ea78dbd48d81b68"
+    },
+    {
+      "path": "nvd/nvdcve-2.0-2017.json.gz",
+      "bytes": 7711686,
+      "sha256": "9bada4398787294a22f3a070f6f6e8060be6def98da6d05b1bc002292246a158"
+    },
+    {
+      "path": "nvd/nvdcve-2.0-2018.json.gz",
+      "bytes": 8275911,
+      "sha256": "b7ed604cd1513d191f4f2efdaaac5ed06b06211a8666796dde2fe5d526f19582"
+    },
+    {
+      "path": "nvd/nvdcve-2.0-2019.json.gz",
+      "bytes": 10214629,
+      "sha256": "2018fa4dc623319060c5ba61d67ba56a34ace3bf279981694e1845a9355c0c52"
+    },
+    {
+      "path": "nvd/nvdcve-2.0-2020.json.gz",
+      "bytes": 14022079,
+      "sha256": "f9dccafc7813e6a4895dec3e4c89e9224d981124a2ff99146138c5d99521411c"
+    },
+    {
+      "path": "nvd/nvdcve-2.0-2021.json.gz",
+      "bytes": 16878133,
+      "sha256": "82adcdc05bf5c8087de952d49ba545dd3267d3c5847b3756502716b75848ac15"
+    },
+    {
+      "path": "nvd/nvdcve-2.0-2022.json.gz",
+      "bytes": 18472321,
+      "sha256": "756d381001c3dc1777beb7d7c1989f16f8fff6a64e91c22e4a683db7dea43054"
+    },
+    {
+      "path": "nvd/nvdcve-2.0-2023.json.gz",
+      "bytes": 20338676,
+      "sha256": "045a1d7209f5e7f7d081650004d056c2be671cf9904afa7018ea8356365a2951"
+    },
+    {
+      "path": "nvd/nvdcve-2.0-2024.json.gz",
+      "bytes": 25231453,
+      "sha256": "ff8f79dccfce396e2a5187ca4d5f4286bb086b3a638e8d5a1336d7771858bdb7"
+    },
+    {
+      "path": "nvd/nvdcve-2.0-2025.json.gz",
+      "bytes": 25996017,
+      "sha256": "9bacd326f5868e0572ba79963281db1a3cadabcbff8c91000da5c4c9aa30c939"
+    },
+    {
+      "path": "nvd/nvdcve-2.0-2026.json.gz",
+      "bytes": 58604459,
+      "sha256": "4d504d48cad0e8af6056875b516d17dbb8ed9f433d5dba067dacb5afde6aa5ed"
+    },
+    {
+      "path": "offsec/test.jsonl",
+      "bytes": 6070883,
+      "sha256": "994d921d52080aa44dede5b8c96b165d47e9d2704420f5aa4281f23cb11bbcb8"
+    },
+    {
+      "path": "offsec/train.jsonl",
+      "bytes": 109410121,
+      "sha256": "d6971b0d5eb9d17a69314ad4c3040441da0dff10104406f26d402cda66f5269c"
+    },
+    {
+      "path": "offsec/valid.jsonl",
+      "bytes": 6120122,
+      "sha256": "ed1f6bdb95e3121c381d7388a577b0d9dce8b11d056c51a933cdce98083fbd66"
+    },
+    {
+      "path": "pwn/train.parquet",
+      "bytes": 3887962,
+      "sha256": "e87b78adc9935bab4a2973fa67341036ee3fdb22120441e014a23fa9094cadd9"
+    },
+    {
+      "path": "trendyol/data.jsonl",
+      "bytes": 195018595,
+      "sha256": "2b08b09c41da22c94507ae7a2e9cbbe6d653e8b0c798ef817e96539b18c78268"
+    }
+  ],
+  "total_uncompressed_bytes": 1566001825,
+  "restore": [
+    "Verify ai-look-sprint4-1-data.tar.gz SHA-256 against MANIFEST.json archive_sha256 sidecar/report.",
+    "Extract with: tar -xzf ai-look-sprint4-1-data.tar.gz",
+    "Verify every extracted file SHA-256 against files[] in MANIFEST.json.",
+    "Use extracted sprint4-1/ as data/bigdata equivalent for audit-bigdata/train-ml-big scripts.",
+    "Do not publish/redistribute raw corpus before reviewing mixed source licenses and attribution requirements."
+  ]
+}

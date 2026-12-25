@@ -144,7 +144,100 @@ def build_parser() -> argparse.ArgumentParser:
     train_big.add_argument("--export", action="store_true",
                            help="Export winner artifact (only after checking it beats the shipped model)")
     train_big.add_argument("--output", default="models/ml_triage.json")
+
+    lookup = subparsers.add_parser("lookup", help="Direct authoritative CVE/CWE/KEV/EPSS/OSV lookup")
+    lookup.add_argument("kind", choices=("cve", "cwe", "kev", "epss", "osv"))
+    lookup.add_argument("identifier")
+    lookup.add_argument("--offline", action="store_true", help="Use cache only")
+    lookup.add_argument("--force-refresh", action="store_true")
+    lookup.add_argument("--json", dest="json_path")
+
+    enrich = subparsers.add_parser("enrich", help="Enrich CVE/CWE/OSV identifiers from authoritative sources")
+    enrich.add_argument("--cve", action="append", default=[])
+    enrich.add_argument("--cwe", action="append", default=[])
+    enrich.add_argument("--osv", action="append", default=[])
+    enrich.add_argument("--offline", action="store_true")
+    enrich.add_argument("--force-refresh", action="store_true")
+    enrich.add_argument("--json", dest="json_path")
+
+    rag_index = subparsers.add_parser("rag-index", help="Build local hybrid RAG index")
+    rag_index.add_argument("--output", help="Index JSON path (default from config)")
+    rag_index.add_argument("--docs", action="append", default=[], help="Markdown/text file or directory; repeatable")
+    rag_index.add_argument("--corpus", help="Private/local corpus JSONL to ingest")
+    rag_index.add_argument("--corpus-license", help="Required license/provenance label for --corpus")
+    rag_index.add_argument("--allowed-source", action="append", default=[])
+    rag_index.add_argument("--max-records", type=int, default=50000)
+    rag_index.add_argument("--no-seed", action="store_true")
+
+    rag_search = subparsers.add_parser("rag-search", help="Search local hybrid RAG index")
+    rag_search.add_argument("query")
+    rag_search.add_argument("--index", help="Index JSON path (default from config; seed index if missing)")
+    rag_search.add_argument("--top-k", type=int)
+    rag_search.add_argument("--method", choices=("bm25", "tfidf", "hybrid", "hybrid_rerank"))
+    rag_search.add_argument("--json", dest="json_path")
+
+    rag_benchmark = subparsers.add_parser("rag-benchmark", help="Benchmark BM25/TF-IDF/hybrid RAG retrieval")
+    rag_benchmark.add_argument("--index", help="Index JSON path (default seed benchmark index)")
+    rag_benchmark.add_argument("--json", dest="json_path")
+
+    report = subparsers.add_parser("report", help="Generate validated Arabic/English report JSON")
+    report.add_argument("--input", required=True, help="Findings JSON list or object with findings/coverage")
+    report.add_argument("--language", choices=("en", "ar"), default="en")
+    report.add_argument("--audience", choices=("technical", "executive"), default="technical")
+    report.add_argument("--rag-query")
+    report.add_argument("--index", help="RAG index path")
+    report.add_argument("--enrich", action="store_true", help="Lookup CWE/CVE facts before reporting")
+    report.add_argument("--offline", action="store_true")
+    report.add_argument("--use-llm", action="store_true", help="Use configured LLM; template fallback on validation failure")
+    report.add_argument("--output", help="Write report JSON to this path")
+
+    serve = subparsers.add_parser("serve", help="Serve local JSON API (no frontend/dashboard)")
+    serve.add_argument("--host")
+    serve.add_argument("--port", type=int)
+    serve.add_argument("--index", help="RAG index path")
+    serve.add_argument("--offline", action="store_true", help="Knowledge lookup cache only")
     return parser
+
+
+def _knowledge_service(settings, *, offline: bool = False):
+    from knowledge import KnowledgeService
+    cfg = settings.knowledge
+    return KnowledgeService(
+        cfg.cache_dir,
+        ttl_seconds=cfg.ttl_seconds,
+        kev_ttl_seconds=cfg.kev_ttl_seconds,
+        timeout=cfg.timeout_seconds,
+        offline=offline or cfg.offline,
+        min_interval_seconds=cfg.min_interval_seconds,
+        proxy=cfg.proxy,
+    )
+
+
+def _load_rag_index(settings, index_path=None):
+    from rag import RagIndex, seed_documents
+    path = Path(index_path or settings.rag.index_path)
+    if path.is_file():
+        return RagIndex.load(path)
+    return RagIndex.build(seed_documents())
+
+
+def _llm_adapter(settings):
+    from llm_report import OpenAICompatibleLLM
+    return OpenAICompatibleLLM(
+        enabled=settings.ai.enabled,
+        base_url=settings.ai.base_url,
+        model=settings.ai.model,
+        timeout=settings.ai.timeout_seconds,
+        trust_env=settings.ai.trust_env,
+        proxy=settings.ai.proxy,
+        api_key=settings.ai.get_api_key(),
+    )
+
+
+def _write_json(path, payload) -> None:
+    destination = Path(path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 async def _run(args: argparse.Namespace) -> int:
@@ -331,6 +424,121 @@ async def _run(args: argparse.Namespace) -> int:
                 "json": args.json_path,
             }, indent=2))
             return 0
+
+    if args.command in {"lookup", "enrich"}:
+        service = _knowledge_service(settings, offline=args.offline)
+        if args.command == "lookup":
+            method = {
+                "cve": service.lookup_cve,
+                "cwe": service.lookup_cwe,
+                "kev": service.lookup_kev,
+                "epss": service.lookup_epss,
+                "osv": service.lookup_osv,
+            }[args.kind]
+            result = method(args.identifier, force_refresh=args.force_refresh)
+        else:
+            result = service.enrich(
+                cve_ids=args.cve, cwe_ids=args.cwe, osv_ids=args.osv,
+                force_refresh=args.force_refresh,
+            )
+        if args.json_path:
+            _write_json(args.json_path, result)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.command == "rag-index":
+        from rag import RagIndex, documents_from_jsonl, documents_from_markdown, seed_documents
+        documents = [] if args.no_seed else seed_documents()
+        doc_paths = []
+        for raw in args.docs:
+            path = Path(raw)
+            if path.is_dir():
+                doc_paths.extend(sorted(path.rglob("*.md")))
+                doc_paths.extend(sorted(path.rglob("*.txt")))
+            else:
+                doc_paths.append(path)
+        documents.extend(documents_from_markdown(doc_paths))
+        if args.corpus:
+            if not args.corpus_license:
+                print("--corpus-license is required with --corpus", file=sys.stderr)
+                return 2
+            documents.extend(documents_from_jsonl(
+                args.corpus,
+                source="private-corpus",
+                license_name=args.corpus_license,
+                max_records=args.max_records,
+                allowed_sources=set(args.allowed_source) or None,
+            ))
+        index = RagIndex.build(documents)
+        summary = index.save(args.output or settings.rag.index_path)
+        print(json.dumps(summary, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.command in {"rag-search", "rag-benchmark"}:
+        from rag import RagIndex, benchmark_rag, seed_documents
+        if args.command == "rag-benchmark" and not args.index:
+            index = RagIndex.build(seed_documents())
+        else:
+            index = _load_rag_index(settings, args.index)
+        if args.command == "rag-search":
+            result = index.search(
+                args.query,
+                top_k=args.top_k or settings.rag.top_k,
+                method=args.method or settings.rag.method,
+            )
+        else:
+            result = benchmark_rag(index, top_k=settings.rag.top_k)
+            result["index_bytes"] = Path(args.index).stat().st_size if args.index and Path(args.index).is_file() else None
+        if args.json_path:
+            _write_json(args.json_path, result)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.command == "report":
+        from llm_report import OpenAICompatibleLLM, generate_report
+        payload = json.loads(Path(args.input).read_text(encoding="utf-8"))
+        if isinstance(payload, list):
+            findings, coverage = payload, []
+        elif isinstance(payload, dict):
+            findings = payload.get("findings") or []
+            coverage = payload.get("coverage") or payload.get("coverage_records") or []
+        else:
+            print("Report input must be a JSON list or object", file=sys.stderr)
+            return 2
+        rag_results = []
+        if args.rag_query:
+            rag_results = _load_rag_index(settings, args.index).search(
+                args.rag_query, top_k=settings.rag.top_k, method=settings.rag.method
+            )["results"]
+        enrichment = {}
+        if args.enrich:
+            cwe_ids = sorted({str(f.get("cwe_id")) for f in findings if isinstance(f, dict) and f.get("cwe_id")})
+            cve_ids = sorted({str(f.get("cve_id")) for f in findings if isinstance(f, dict) and f.get("cve_id")})
+            enrichment = _knowledge_service(settings, offline=args.offline).enrich(
+                cve_ids=cve_ids, cwe_ids=cwe_ids
+            )
+        llm = _llm_adapter(settings) if args.use_llm else OpenAICompatibleLLM(enabled=False)
+        result = generate_report(
+            findings=findings, coverage=coverage, enrichment=enrichment,
+            rag_results=rag_results, language=args.language,
+            audience=args.audience, llm=llm,
+        )
+        if args.output:
+            _write_json(args.output, result)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.command == "serve":
+        from api_server import ApiApplication, serve as serve_api
+        app = ApiApplication(
+            knowledge=_knowledge_service(settings, offline=args.offline),
+            rag_index_path=args.index or settings.rag.index_path,
+            llm=_llm_adapter(settings),
+            database_path=settings.database.path,
+            api_token=settings.api.get_api_token(),
+        )
+        serve_api(app, host=args.host or settings.api.host, port=args.port or settings.api.port)
+        return 0
 
     pipeline = FindingsPipeline.from_settings(settings)
     await pipeline.db_manager.connect()

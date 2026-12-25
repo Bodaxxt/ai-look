@@ -119,6 +119,49 @@ class MLConfig(BaseModel):
     model_path: str = Field(default="models/ml_triage.json", min_length=1)
 
 
+class KnowledgeConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    cache_dir: str = Field(default="data/knowledge-cache", min_length=1)
+    ttl_seconds: float = Field(default=86400.0, gt=0.0, le=30 * 86400.0)
+    kev_ttl_seconds: float = Field(default=21600.0, gt=0.0, le=7 * 86400.0)
+    timeout_seconds: float = Field(default=20.0, gt=0.0, le=120.0)
+    offline: bool = False
+    min_interval_seconds: float = Field(default=0.7, ge=0.0, le=60.0)
+    proxy: Optional[str] = None
+
+    @field_validator("proxy")
+    @classmethod
+    def _validate_proxy(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not value.strip():
+            return None
+        parts = urlsplit(value.strip())
+        if parts.scheme not in {"http", "https", "socks5", "socks5h"} or not parts.netloc:
+            raise ValueError("knowledge.proxy must be a valid http(s):// or socks5:// URL")
+        return value.strip()
+
+
+class RagConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    index_path: str = Field(default="data/rag-index.json", min_length=1)
+    top_k: int = Field(default=5, ge=1, le=50)
+    method: Literal["bm25", "tfidf", "hybrid", "hybrid_rerank"] = "hybrid_rerank"
+
+
+class ApiConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    host: str = Field(default="127.0.0.1", min_length=1)
+    port: int = Field(default=8765, ge=1, le=65535)
+
+    @staticmethod
+    def get_api_token() -> Optional[str]:
+        """API token comes from environment only, never config.yaml."""
+        token = os.environ.get("AI_LOOK_API_TOKEN", "").strip()
+        return token or None
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -127,6 +170,9 @@ class Settings(BaseModel):
     ai: AIConfig = Field(default_factory=AIConfig)
     scan: ScanConfig = Field(default_factory=ScanConfig)
     ml: MLConfig = Field(default_factory=MLConfig)
+    knowledge: KnowledgeConfig = Field(default_factory=KnowledgeConfig)
+    rag: RagConfig = Field(default_factory=RagConfig)
+    api: ApiConfig = Field(default_factory=ApiConfig)
 
 
 def _reject_secrets_in_raw_config(data: object, prefix: str = "") -> None:

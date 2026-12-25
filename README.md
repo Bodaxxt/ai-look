@@ -86,6 +86,9 @@ For a multi-adapter scan, create one `BudgetManager` and inject the same instanc
 | SAST | Offline Python AST analysis with bounded intra-file taint tracking for SQL/command/code injection, unsafe deserialization, hardcoded secrets, path traversal, SSRF, and weak hashes. Target code is never executed. |
 | SCA | Offline inventory of Python/npm manifests matched against a local JSON advisory database through a provider interface. No live OSV/NVD lookup is performed. |
 | Classical ML triage | Optional advisory TF-IDF classifier for vulnerability class/CWE suggestions, experimental false-positive risk, and bounded priority adjustment. ML never confirms/discards findings or changes authoritative fields. |
+| Knowledge lookup | Direct NVD CVE, MITRE CWE, CISA KEV, FIRST EPSS, and OSV lookup with cache TTL, provenance, offline/stale fallback, and rate-limit handling. |
+| Hybrid RAG | Local BM25 + TF-IDF vector + reciprocal-rank fusion + reranking over seed remediation summaries, project docs, and explicitly licensed private corpus records. Results are cited and treated as untrusted. |
+| Reports and API | Deterministic Arabic/English technical/executive reports, optional replaceable OpenAI-compatible LLM behind a strict validator, and a local JSON API. No dashboard/frontend is served. |
 
 ## Project progress
 
@@ -125,6 +128,10 @@ Phase 5 design, security boundaries, independent review results, and validation 
 ├── tests/                         # Unit, regression, and controlled integration tests
 ├── website/                       # Project placeholder
 ├── ai_security.py                # Untrusted evidence prep, injection flags, strict LLM JSON validator
+├── knowledge.py                  # NVD/CWE/KEV/EPSS/OSV direct lookup + cache/provenance
+├── rag.py                        # Local hybrid BM25/TF-IDF RAG index and benchmark
+├── llm_report.py                 # Deterministic + optional validated LLM reports
+├── api_server.py                 # Local JSON API only; no frontend/dashboard
 ├── config.py                     # YAML settings loader and Pydantic validator
 ├── config.yaml
 ├── core_engine.py
@@ -187,6 +194,9 @@ python -m playwright install-deps chromium
 - `scan.max_concurrency`, `scan.request_timeout_seconds`, `scan.respect_scope`: bounded scan and AI concurrency settings.
 - `scan.browser_disable_sandbox_for_dev` (default `false`): **dev-only opt-in** for unprivileged containers where Chromium's sandbox cannot start. Leave `false` in production and for untrusted targets.
 - `ml.enabled` (default `false`) and `ml.model_path`: advisory classical-ML triage using a bounded JSON artifact; missing/corrupt artifacts fall back to no ML.
+- `knowledge.cache_dir`, TTLs, timeout, offline mode, and rate-limit interval for direct authoritative lookup.
+- `rag.index_path`, `rag.top_k`, and `rag.method` for the local hybrid RAG index.
+- `api.host` / `api.port` for the local JSON API. Set `AI_LOOK_API_TOKEN` in the environment before binding beyond loopback.
 
 Do **not** put credentials or API keys in `config.yaml` (`config.py` rejects secret keys in YAML). If an authenticated AI endpoint is used, provide the key via the `AI_LOOK_AI_API_KEY` environment variable.
 
@@ -234,6 +244,22 @@ dataset/safety contract and
 389,643-record corpus, model benchmark, and shipped
 `merged-corpus-tfidf-classical-v2` artifact. `train-ml-big --export` overwrites
 the artifact and should only be used after checking held-out results.
+
+Use Sprint 5 knowledge, RAG, report, and API commands:
+
+```powershell
+.venv\\Scripts\\python.exe main.py lookup cwe CWE-79
+.venv\\Scripts\\python.exe main.py enrich --cve CVE-2024-12345 --cwe CWE-79
+.venv\\Scripts\\python.exe main.py rag-index --docs docs --docs README.md
+.venv\\Scripts\\python.exe main.py rag-search "SQL injection remediation"
+.venv\\Scripts\\python.exe main.py rag-benchmark --index data\\rag-index.json
+.venv\\Scripts\\python.exe main.py report --input findings.json --language ar --audience executive
+.venv\\Scripts\\python.exe main.py serve --host 127.0.0.1 --port 8765
+```
+
+See [`docs/sprint5-rag-llm-api.md`](docs/sprint5-rag-llm-api.md) and
+[`docs/data-storage.md`](docs/data-storage.md). The API is JSON-only and does
+not serve a dashboard or frontend.
 
 Run a bounded authorized scan. `--authorized` is required; without it the CLI
 fails before network access. Scope defaults to the target host and port only:
@@ -293,7 +319,7 @@ The suite covers Core lifecycle behavior, adapter contracts, scope enforcement, 
 - SSRF requires an owned allowlisted callback receiver and bounded interaction wait before controlled verification.
 - LFI requires a test-owned temporary sentinel file and verification limited to that fixture.
 - Command Injection requires a controlled fixture with a bounded deterministic signal; arbitrary commands are not sent.
-- Sprint 2 exposes a CLI, bounded same-origin crawler, WAF/fingerprint observation, SQLi/XSS verification for GET query inputs, and JSON/CSV reports. Sprint 3 adds offline Python SAST and local-advisory SCA on the unified lifecycle. Sprint 4 adds optional advisory classical-ML triage and Sprint 4.1 replaces its artifact with a merged-corpus model (389,643 labeled records after dedup); its false-positive model remains experimental and lab-trained, not production evidence. It does not expose a service API, authenticated scanning, POST verification, active SSRF/LFI/command-injection verification, multi-language SAST, full cross-file taint analysis, or live OSV/NVD lookup.
+- Sprint 2 exposes a CLI, bounded same-origin crawler, WAF/fingerprint observation, SQLi/XSS verification for GET query inputs, and JSON/CSV reports. Sprint 3 adds offline Python SAST and local-advisory SCA on the unified lifecycle. Sprint 4 adds optional advisory classical-ML triage and Sprint 4.1 replaces its artifact with a merged-corpus model (389,643 labeled records after dedup); its false-positive model remains experimental and lab-trained, not production evidence. Sprint 5 adds direct knowledge lookup, local hybrid RAG, validated report generation, and a JSON API, but no dashboard/frontend. Authenticated scanning, POST verification, active SSRF/LFI/command-injection verification, multi-language SAST, and full cross-file taint analysis remain future work.
 
 ## Roadmap
 

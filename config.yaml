@@ -22,3 +22,21 @@ scan:
 ml:
   enabled: false
   model_path: models/ml_triage.json
+
+knowledge:
+  cache_dir: data/knowledge-cache
+  ttl_seconds: 86400
+  kev_ttl_seconds: 21600
+  timeout_seconds: 20
+  offline: false
+  min_interval_seconds: 0.7
+  proxy: null
+
+rag:
+  index_path: data/rag-index.json
+  top_k: 5
+  method: hybrid_rerank
+
+api:
+  host: 127.0.0.1
+  port: 8765
