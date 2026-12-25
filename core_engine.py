@@ -5,7 +5,7 @@ import logging
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, List, Optional, Set
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
 
 import aiosqlite
 import httpx
@@ -81,6 +81,17 @@ class Finding(BaseModel):
 
     first_seen: Optional[str] = None
     last_seen: Optional[str] = None
+
+    # Advisory classical-ML triage (Sprint 4). These fields never replace
+    # authoritative status/CWE/CVSS/severity/fingerprint.
+    ml_class: Optional[str] = None
+    ml_confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    ml_class_suggestions: List[Dict[str, Any]] = Field(default_factory=list)
+    ml_cwe_suggestions: List[Dict[str, Any]] = Field(default_factory=list)
+    ml_false_positive_risk: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    ml_priority_adjustment: float = 0.0
+    ml_model_version: Optional[str] = None
+    ml_reasons: List[str] = Field(default_factory=list)
 
 
 # ==========================================
@@ -421,6 +432,14 @@ class DatabaseManager:
                 requires_human_review INTEGER,
                 evidence TEXT,
                 recorded_at TEXT,
+                ml_class TEXT,
+                ml_confidence REAL,
+                ml_class_suggestions TEXT DEFAULT '[]',
+                ml_cwe_suggestions TEXT DEFAULT '[]',
+                ml_false_positive_risk REAL,
+                ml_priority_adjustment REAL DEFAULT 0,
+                ml_model_version TEXT,
+                ml_reasons TEXT DEFAULT '[]',
                 UNIQUE(scan_id, finding_id),
                 FOREIGN KEY(scan_id) REFERENCES scans(id),
                 FOREIGN KEY(finding_id) REFERENCES findings(id)
@@ -445,6 +464,14 @@ class DatabaseManager:
             "requires_human_review": "INTEGER DEFAULT 0",
             "evidence": "TEXT DEFAULT '[]'",
             "recorded_at": "TEXT",
+            "ml_class": "TEXT",
+            "ml_confidence": "REAL",
+            "ml_class_suggestions": "TEXT DEFAULT '[]'",
+            "ml_cwe_suggestions": "TEXT DEFAULT '[]'",
+            "ml_false_positive_risk": "REAL",
+            "ml_priority_adjustment": "REAL DEFAULT 0",
+            "ml_model_version": "TEXT",
+            "ml_reasons": "TEXT DEFAULT '[]'",
         }
         for column, definition in scan_finding_columns.items():
             if column not in columns:
@@ -486,7 +513,15 @@ class DatabaseManager:
                 sf.requires_human_review,
                 sf.observation_status,
                 f.first_seen,
-                f.last_seen
+                f.last_seen,
+                sf.ml_class,
+                sf.ml_confidence,
+                sf.ml_class_suggestions,
+                sf.ml_cwe_suggestions,
+                sf.ml_false_positive_risk,
+                sf.ml_priority_adjustment,
+                sf.ml_model_version,
+                sf.ml_reasons
             FROM findings f
             JOIN scan_findings sf ON f.id = sf.finding_id
             JOIN scans s ON sf.scan_id = s.id
@@ -539,6 +574,14 @@ class DatabaseManager:
                         ),
                         first_seen=row[20],
                         last_seen=row[21],
+                        ml_class=row[22],
+                        ml_confidence=row[23],
+                        ml_class_suggestions=(json.loads(row[24]) if row[24] else []),
+                        ml_cwe_suggestions=(json.loads(row[25]) if row[25] else []),
+                        ml_false_positive_risk=row[26],
+                        ml_priority_adjustment=row[27] or 0.0,
+                        ml_model_version=row[28],
+                        ml_reasons=(json.loads(row[29]) if row[29] else []),
                     )
                 )
         return findings
@@ -681,9 +724,17 @@ class DatabaseManager:
                         ai_interpretation,
                         requires_human_review,
                         evidence,
-                        recorded_at
+                        recorded_at,
+                        ml_class,
+                        ml_confidence,
+                        ml_class_suggestions,
+                        ml_cwe_suggestions,
+                        ml_false_positive_risk,
+                        ml_priority_adjustment,
+                        ml_model_version,
+                        ml_reasons
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(scan_id, finding_id)
                     DO UPDATE SET
                         observation_status = excluded.observation_status,
@@ -699,7 +750,15 @@ class DatabaseManager:
                         ai_interpretation = excluded.ai_interpretation,
                         requires_human_review = excluded.requires_human_review,
                         evidence = excluded.evidence,
-                        recorded_at = excluded.recorded_at
+                        recorded_at = excluded.recorded_at,
+                        ml_class = excluded.ml_class,
+                        ml_confidence = excluded.ml_confidence,
+                        ml_class_suggestions = excluded.ml_class_suggestions,
+                        ml_cwe_suggestions = excluded.ml_cwe_suggestions,
+                        ml_false_positive_risk = excluded.ml_false_positive_risk,
+                        ml_priority_adjustment = excluded.ml_priority_adjustment,
+                        ml_model_version = excluded.ml_model_version,
+                        ml_reasons = excluded.ml_reasons
                 """, (
                     scan_id,
                     actual_finding_id,
@@ -717,6 +776,14 @@ class DatabaseManager:
                     int(finding.requires_human_review),
                     json.dumps(finding.evidence),
                     scan_date,
+                    finding.ml_class,
+                    finding.ml_confidence,
+                    json.dumps(finding.ml_class_suggestions),
+                    json.dumps(finding.ml_cwe_suggestions),
+                    finding.ml_false_positive_risk,
+                    finding.ml_priority_adjustment,
+                    finding.ml_model_version,
+                    json.dumps(finding.ml_reasons),
                 ))
             await self.conn.commit()
         except Exception as error:
@@ -759,6 +826,7 @@ class FindingsPipeline:
         ai_concurrency: int = 3,
         ai_layer: Optional[AIAnalysisLayer] = None,
         browser_disable_sandbox_for_dev: bool = False,
+        ml_triage: Any = None,
     ):
         self.dedup_engine = DeduplicationEngine()
         self.risk_engine = RiskScoringEngine()
@@ -766,6 +834,7 @@ class FindingsPipeline:
         self.db_manager = DatabaseManager(db_name)
         self.enable_ai = enable_ai
         self.browser_disable_sandbox_for_dev = bool(browser_disable_sandbox_for_dev)
+        self.ml_triage = ml_triage
         self.ai_semaphore = asyncio.Semaphore(ai_concurrency)
 
     @classmethod
@@ -779,12 +848,22 @@ class FindingsPipeline:
             proxy=settings.ai.proxy,
             api_key=settings.ai.get_api_key(),
         )
+        ml_triage = None
+        if getattr(settings, "ml", None) is not None and settings.ml.enabled:
+            from ml_triage import MLTriage
+            ml_triage = MLTriage.try_from_path(settings.ml.model_path)
+            if ml_triage is None:
+                logger.warning(
+                    "ML triage enabled but artifact missing/corrupt at %s; continuing without ML",
+                    settings.ml.model_path,
+                )
         return cls(
             db_name=settings.database.path,
             enable_ai=settings.ai.enabled,
             ai_concurrency=settings.scan.max_concurrency,
             ai_layer=ai_layer,
             browser_disable_sandbox_for_dev=settings.scan.browser_disable_sandbox_for_dev,
+            ml_triage=ml_triage,
         )
 
     async def analyze_with_limit(self, finding: Finding) -> Finding:
@@ -863,6 +942,9 @@ class FindingsPipeline:
 
         for finding in unique_findings:
             self.risk_engine.calculate_risk(finding)
+        if self.ml_triage is not None:
+            from ml_triage import annotate_findings
+            annotate_findings(unique_findings, self.ml_triage)
 
         # Explicitly schedule AI only for PRESENT findings. The full finding
         # list is retained because analyze_with_limit mutates PRESENT findings

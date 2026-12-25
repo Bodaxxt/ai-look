@@ -64,7 +64,7 @@ class Reporter:
         Path(path).write_text(json.dumps([f.model_dump(mode="json") for f in findings], indent=2), encoding="utf-8")
 
     def export_csv(self, findings: list[Finding], path: str) -> None:
-        fields = ["id", "type", "target", "parameter", "method", "severity", "confidence", "cvss_score", "risk_score", "priority_score", "status", "observation_status", "cwe_id", "fingerprint", "source", "first_seen", "last_seen", "remediation"]
+        fields = ["id", "type", "target", "parameter", "method", "severity", "confidence", "cvss_score", "risk_score", "priority_score", "status", "observation_status", "cwe_id", "fingerprint", "source", "first_seen", "last_seen", "remediation", "ml_class", "ml_confidence", "ml_false_positive_risk", "ml_priority_adjustment", "ml_model_version"]
         with open(path, "w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=fields)
             writer.writeheader()

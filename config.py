@@ -112,6 +112,13 @@ class ScanConfig(BaseModel):
     browser_disable_sandbox_for_dev: bool = False
 
 
+class MLConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    model_path: str = Field(default="models/ml_triage.json", min_length=1)
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -119,6 +126,7 @@ class Settings(BaseModel):
     database: DatabaseConfig
     ai: AIConfig = Field(default_factory=AIConfig)
     scan: ScanConfig = Field(default_factory=ScanConfig)
+    ml: MLConfig = Field(default_factory=MLConfig)
 
 
 def _reject_secrets_in_raw_config(data: object, prefix: str = "") -> None:

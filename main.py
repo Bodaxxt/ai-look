@@ -65,6 +65,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Allow private/loopback targets for an authorized local lab",
     )
     scan.add_argument("--no-waf", action="store_true", help="Skip WAF observation")
+    scan.add_argument("--ml", action="store_true", help="Enable advisory ML triage for this scan")
+    scan.add_argument("--ml-model", help="ML JSON artifact path (default from config)")
     scan.add_argument("--json", dest="json_path", help="Write JSON report to this path")
     scan.add_argument("--csv", dest="csv_path", help="Write findings CSV to this path")
 
@@ -94,16 +96,47 @@ def build_parser() -> argparse.ArgumentParser:
         )
         code.add_argument("--json", dest="json_path", help="Write JSON report")
         code.add_argument("--csv", dest="csv_path", help="Write findings CSV")
+        code.add_argument("--ml", action="store_true", help="Enable advisory ML triage")
+        code.add_argument("--ml-model", help="ML JSON artifact path (default from config)")
         code.add_argument(
             "--fail-on-findings",
             action="store_true",
             help="Exit 1 when present findings exist (default exit 0)",
         )
+    audit = subparsers.add_parser("audit-dataset", help="Audit pinned OffsecCyber dataset")
+    audit.add_argument("--data-dir", default="data/offseccyber")
+    audit.add_argument("--download", action="store_true", help="Download pinned revision and verify hashes")
+    audit.add_argument("--json", dest="json_path")
+
+    train = subparsers.add_parser("train-ml", help="Train classical ML triage models")
+    train.add_argument("--data-dir", default="data/offseccyber")
+    train.add_argument("--download", action="store_true")
+    train.add_argument("--output", default="models/ml_triage.json")
+    train.add_argument("--metrics-json", default="docs/sprint4-ml-metrics.json")
+    train.add_argument("--text-mode", choices=("both", "user"), default="both")
+    train.add_argument("--no-tree-baselines", action="store_true")
+
+    evaluate = subparsers.add_parser("evaluate-ml", help="Evaluate exported ML artifact")
+    evaluate.add_argument("--data-dir", default="data/offseccyber")
+    evaluate.add_argument("--model", default="models/ml_triage.json")
+    evaluate.add_argument("--json", dest="json_path")
+
+    ml_benchmark = subparsers.add_parser("ml-benchmark", help="Run ML fixture benchmark")
+    ml_benchmark.add_argument("--model", default="models/ml_triage.json")
+    ml_benchmark.add_argument("--json", dest="json_path")
+
+    predict = subparsers.add_parser("predict-ml", help="Predict class/CWE suggestions for text")
+    predict.add_argument("text")
+    predict.add_argument("--model", default="models/ml_triage.json")
     return parser
 
 
 async def _run(args: argparse.Namespace) -> int:
     settings = load_settings(args.config)
+    if getattr(args, "ml", False):
+        settings.ml.enabled = True
+    if getattr(args, "ml_model", None):
+        settings.ml.model_path = args.ml_model
     configure_logging(settings.app.log_level)
     if settings.database.path != ":memory:":
         Path(settings.database.path).parent.mkdir(parents=True, exist_ok=True)
@@ -189,6 +222,73 @@ async def _run(args: argparse.Namespace) -> int:
         print(json.dumps(summary, indent=2))
         return 1 if args.fail_on_findings and result.report["present_findings"] else 0
 
+    if args.command in {"audit-dataset", "train-ml", "evaluate-ml", "ml-benchmark", "predict-ml"}:
+        from ml_training import audit_dataset, download_dataset, evaluate_artifact, train_and_evaluate
+        from ml_triage import MLTriage
+        if args.command == "predict-ml":
+            print(json.dumps(MLTriage.from_path(args.model).predict_text(args.text), indent=2))
+            return 0
+        if args.command == "ml-benchmark":
+            from ml_benchmark import run_ml_benchmark
+            metrics = run_ml_benchmark(args.model)
+            if args.json_path:
+                destination = Path(args.json_path); destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+            print(json.dumps(metrics, indent=2))
+            return 0
+        if getattr(args, "download", False):
+            print(json.dumps(download_dataset(args.data_dir), indent=2))
+        if args.command == "audit-dataset":
+            result = audit_dataset(args.data_dir)
+            if args.json_path:
+                destination = Path(args.json_path); destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_text(json.dumps(result, indent=2), encoding="utf-8")
+            summary = {
+                "dataset": result["dataset"], "revision": result["revision"],
+                "splits": {k: v["records"] for k, v in result["splits"].items()},
+                "cross_split_overlap": result["cross_split_overlap"],
+                "json": args.json_path,
+            }
+            print(json.dumps(summary, indent=2))
+            return 0
+        if args.command == "train-ml":
+            result = train_and_evaluate(
+                args.data_dir, args.output, mode=args.text_mode,
+                include_tree_baselines=not args.no_tree_baselines,
+                checkpoint_path=args.metrics_json,
+            )
+            destination = Path(args.metrics_json); destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(json.dumps(result, indent=2), encoding="utf-8")
+            summary = {
+                "artifact": result["artifact"],
+                "class_valid_macro_f1": {
+                    k: v["macro_f1"] for k, v in result["models"]["class_valid"].items()
+                },
+                "class_test_exported": {
+                    k: result["models"]["class_test_exported_json"][k]
+                    for k in ("accuracy", "macro_f1", "weighted_f1", "top3_accuracy", "top5_accuracy", "ece_10bin")
+                },
+                "cwe_test_exported": {
+                    k: result["models"]["cwe_test_exported_json"][k]
+                    for k in ("accuracy", "macro_f1", "weighted_f1", "top3_accuracy", "top5_accuracy", "ece_10bin")
+                },
+                "metrics_json": args.metrics_json,
+            }
+            print(json.dumps(summary, indent=2))
+            return 0
+        if args.command == "evaluate-ml":
+            result = evaluate_artifact(args.data_dir, args.model)
+            if args.json_path:
+                destination = Path(args.json_path); destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_text(json.dumps(result, indent=2), encoding="utf-8")
+            print(json.dumps({
+                "model_version": result["model_version"],
+                "class_valid": {k: result["class_valid"][k] for k in ("accuracy", "macro_f1", "top3_accuracy", "ece_10bin")},
+                "class_test": {k: result["class_test"][k] for k in ("accuracy", "macro_f1", "top3_accuracy", "ece_10bin")},
+                "json": args.json_path,
+            }, indent=2))
+            return 0
+
     pipeline = FindingsPipeline.from_settings(settings)
     await pipeline.db_manager.connect()
     try:
@@ -220,7 +320,7 @@ def cli(argv: Optional[Sequence[str]] = None) -> int:
     except AuthorizationError as exc:
         print(f"authorization/scope error: {exc}", file=sys.stderr)
         return 2
-    except (FileNotFoundError, ValueError) as exc:
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

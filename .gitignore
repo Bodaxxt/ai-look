@@ -28,3 +28,6 @@ report_scan_*.json
 report_*.json
 reports/
 report_*.csv
+
+# Downloaded ML datasets (pinned + hash-verified by train-ml --download)
+data/offseccyber/

@@ -18,3 +18,7 @@ scan:
   request_timeout_seconds: 15
   respect_scope: true
   browser_disable_sandbox_for_dev: false
+
+ml:
+  enabled: false
+  model_path: models/ml_triage.json

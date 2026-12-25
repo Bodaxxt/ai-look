@@ -1,0 +1,2 @@
+# Training only; runtime ML inference uses stdlib + JSON artifact.
+scikit-learn==1.7.2

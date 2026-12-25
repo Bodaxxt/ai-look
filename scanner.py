@@ -296,7 +296,8 @@ async def run_scan(
         fields = [
             "id", "type", "target", "parameter", "method", "severity",
             "confidence", "risk_score", "priority_score", "priority_reasons",
-            "status", "observation_status",
+            "status", "observation_status", "ml_class", "ml_confidence",
+            "ml_false_positive_risk", "ml_priority_adjustment", "ml_model_version",
         ]
         with path.open("w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=fields)
