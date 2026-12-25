@@ -20,7 +20,7 @@ AI Look combines deterministic security checks with structured evidence, finding
 
 Security assessment tools often blur the distinction between a suspicious response and a verified vulnerability. AI Look keeps those stages separate. Authorized adapters execute bounded checks, retain request and response evidence, and report unverified observations as candidates. Only confirmed Core Findings enter the finding lifecycle and its AI analysis path.
 
-The repository contains a shared Core Engine, scope and HTTP request controls, independent adapter families, assessment orchestration, coverage collection, and report exporters. The current `main.py` initializes the Core Engine; a user-facing scan CLI or service API is not exposed yet.
+The repository contains a shared Core Engine, scope and HTTP request controls, DAST orchestration, offline Python SAST, offline SCA, coverage collection, and report exporters. `main.py` exposes bounded DAST and code-scan CLIs; a service API is not exposed yet.
 
 ## Core engineering principles
 
@@ -83,6 +83,8 @@ For a multi-adapter scan, create one `BudgetManager` and inject the same instanc
 | Backend fingerprinting | Passive signals from explicit response headers; no active fingerprinting requests. |
 | SSRF, LFI, Command Injection | Adapter interfaces are present, but scans report **SKIPPED** pending controlled verification workflows. |
 | Orchestration and reporting | Deduplicated coverage, confirmed-finding lifecycle integration, and separate candidate reporting. |
+| SAST | Offline Python AST analysis with bounded intra-file taint tracking for SQL/command/code injection, unsafe deserialization, hardcoded secrets, path traversal, SSRF, and weak hashes. Target code is never executed. |
+| SCA | Offline inventory of Python/npm manifests matched against a local JSON advisory database through a provider interface. No live OSV/NVD lookup is performed. |
 
 ## Project progress
 
@@ -200,6 +202,18 @@ Run the loopback lab benchmark (no external target):
 .venv\Scripts\python.exe main.py benchmark --json reports\benchmark.json
 ```
 
+Run offline SAST, SCA, or both. SCA needs a local advisory database to match
+known vulnerabilities; without one it inventories dependencies only:
+
+```powershell
+.venv\Scripts\python.exe main.py scan-code <path> --advisory-db advisories.json `
+  --json reports\code.json --csv reports\code.csv
+.venv\Scripts\python.exe main.py code-benchmark --json reports\code-benchmark.json
+```
+
+See [`docs/sprint3-sast-sca.md`](docs/sprint3-sast-sca.md) for rules, advisory
+format, lifecycle behavior, exit codes, and limitations.
+
 Run a bounded authorized scan. `--authorized` is required; without it the CLI
 fails before network access. Scope defaults to the target host and port only:
 
@@ -258,7 +272,7 @@ The suite covers Core lifecycle behavior, adapter contracts, scope enforcement, 
 - SSRF requires an owned allowlisted callback receiver and bounded interaction wait before controlled verification.
 - LFI requires a test-owned temporary sentinel file and verification limited to that fixture.
 - Command Injection requires a controlled fixture with a bounded deterministic signal; arbitrary commands are not sent.
-- Sprint 2 exposes a CLI, bounded same-origin crawler, WAF/fingerprint observation, SQLi/XSS verification for GET query inputs, and JSON/CSV reports. It does not expose a service API, authenticated scanning, POST verification, or active SSRF/LFI/command-injection verification.
+- Sprint 2 exposes a CLI, bounded same-origin crawler, WAF/fingerprint observation, SQLi/XSS verification for GET query inputs, and JSON/CSV reports. Sprint 3 adds offline Python SAST and local-advisory SCA on the unified lifecycle. It does not expose a service API, authenticated scanning, POST verification, active SSRF/LFI/command-injection verification, multi-language SAST, full cross-file taint analysis, or live OSV/NVD lookup.
 
 ## Roadmap
 

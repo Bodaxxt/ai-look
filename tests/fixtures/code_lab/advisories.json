@@ -1,0 +1,30 @@
+{
+  "advisories": [
+    {
+      "ecosystem": "pypi",
+      "package": "fixture-vulnerable-package",
+      "affected": "<1.1.0",
+      "fixed_version": "1.1.0",
+      "advisory_id": "TEST-ADVISORY-0001",
+      "cve_id": "CVE-2099-0001",
+      "cwe_id": "CWE-1035",
+      "severity": "HIGH",
+      "cvss_score": 7.5,
+      "source": "ai-look-test-fixture",
+      "summary": "Synthetic test advisory; not a real-world CVE claim."
+    },
+    {
+      "ecosystem": "npm",
+      "package": "fixture-npm-package",
+      "affected": "<1.2.4",
+      "fixed_version": "1.2.4",
+      "advisory_id": "TEST-ADVISORY-0002",
+      "cve_id": "CVE-2099-0002",
+      "cwe_id": "CWE-1035",
+      "severity": "MEDIUM",
+      "cvss_score": 5.0,
+      "source": "ai-look-test-fixture",
+      "summary": "Synthetic test advisory; not a real-world CVE claim."
+    }
+  ]
+}

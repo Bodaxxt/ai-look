@@ -1,0 +1,2 @@
+fixture-vulnerable-package==1.0.0
+fixture-safe-package==2.0.0

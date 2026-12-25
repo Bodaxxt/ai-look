@@ -11,6 +11,8 @@ from typing import Optional, Sequence
 
 from config import load_settings
 from core_engine import FindingsPipeline
+from code_lab import run_code_benchmark
+from code_scan import run_code_scan
 from lab import run_benchmark
 from scanner import AuthorizationError, ScanOptions, run_scan
 
@@ -70,6 +72,33 @@ def build_parser() -> argparse.ArgumentParser:
         "benchmark", help="Run the loopback lab benchmark"
     )
     benchmark.add_argument("--json", dest="json_path", help="Write benchmark JSON")
+
+    code_benchmark = subparsers.add_parser(
+        "code-benchmark", help="Run the offline SAST/SCA fixture benchmark"
+    )
+    code_benchmark.add_argument("--json", dest="json_path", help="Write benchmark JSON")
+
+    for command, help_text in (
+        ("sast", "Run offline Python SAST on a file or directory"),
+        ("sca", "Run offline SCA on dependency manifests"),
+        ("scan-code", "Run offline SAST and SCA together"),
+    ):
+        code = subparsers.add_parser(command, help=help_text)
+        code.add_argument("path", help="Local file or directory to scan")
+        code.add_argument("--project-id", default="ai-look-code")
+        code.add_argument("--scan-id")
+        code.add_argument("--max-files", type=int, default=2000)
+        code.add_argument(
+            "--advisory-db",
+            help="Local JSON advisory database for SCA (no network lookup)",
+        )
+        code.add_argument("--json", dest="json_path", help="Write JSON report")
+        code.add_argument("--csv", dest="csv_path", help="Write findings CSV")
+        code.add_argument(
+            "--fail-on-findings",
+            action="store_true",
+            help="Exit 1 when present findings exist (default exit 0)",
+        )
     return parser
 
 
@@ -125,13 +154,48 @@ async def _run(args: argparse.Namespace) -> int:
         print(json.dumps(printable, indent=2, default=str))
         return 0
 
+    if args.command == "code-benchmark":
+        metrics = run_code_benchmark()
+        if args.json_path:
+            path = Path(args.json_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+        print(json.dumps(metrics, indent=2))
+        return 0
+
+    if args.command in {"sast", "sca", "scan-code"}:
+        modes = {"sast", "sca"} if args.command == "scan-code" else {args.command}
+        result = await run_code_scan(
+            args.path,
+            modes=modes,
+            settings=settings,
+            project_id=args.project_id,
+            scan_id=args.scan_id,
+            advisory_db=args.advisory_db,
+            max_files=args.max_files,
+            json_path=args.json_path,
+            csv_path=args.csv_path,
+        )
+        summary = {
+            key: result.report[key]
+            for key in (
+                "scan_id", "project_id", "target", "modes", "network_used",
+                "target_code_executed", "duration_seconds", "present_findings",
+                "confirmed", "candidates", "fixed", "reopened",
+            )
+        }
+        summary["json"] = result.json_path
+        summary["csv"] = result.csv_path
+        print(json.dumps(summary, indent=2))
+        return 1 if args.fail_on_findings and result.report["present_findings"] else 0
+
     pipeline = FindingsPipeline.from_settings(settings)
     await pipeline.db_manager.connect()
     try:
         print(
             f"{settings.app.name} ({settings.app.environment}) core initialized. "
-            "Use `python main.py scan <target> --authorized` for a bounded scan "
-            "or `python main.py benchmark` for the loopback lab."
+            "Use `python main.py scan <target> --authorized`, "
+            "`python main.py scan-code <path>`, or `python main.py benchmark`."
         )
     finally:
         await pipeline.close()
@@ -155,6 +219,9 @@ def cli(argv: Optional[Sequence[str]] = None) -> int:
         return asyncio.run(_run(args))
     except AuthorizationError as exc:
         print(f"authorization/scope error: {exc}", file=sys.stderr)
+        return 2
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return 2
 
 

@@ -484,7 +484,9 @@ class DatabaseManager:
                 sf.evidence,
                 sf.ai_interpretation,
                 sf.requires_human_review,
-                sf.observation_status
+                sf.observation_status,
+                f.first_seen,
+                f.last_seen
             FROM findings f
             JOIN scan_findings sf ON f.id = sf.finding_id
             JOIN scans s ON sf.scan_id = s.id
@@ -535,6 +537,8 @@ class DatabaseManager:
                             if row[19]
                             else ObservationStatus.PRESENT
                         ),
+                        first_seen=row[20],
+                        last_seen=row[21],
                     )
                 )
         return findings
@@ -796,6 +800,8 @@ class FindingsPipeline:
         scan_date: str,
         tested_fingerprints: Set[str],
         raw_findings: List[Finding],
+        *,
+        lifecycle_sources: Optional[Set[str]] = None,
     ) -> List[Finding]:
         scan_date = normalize_scan_date(scan_date)
         print(f"\n[*] Starting scan '{scan_id}' for project '{project_id}'")
@@ -818,7 +824,7 @@ class FindingsPipeline:
                     FindingStatus.FALSE_POSITIVE,
                 ):
                     finding.status = previous.status
-                else:
+                elif finding.status != FindingStatus.CONFIRMED:
                     finding.status = FindingStatus.OPEN
                 finding.first_seen = previous.first_seen
                 finding.last_seen = scan_date
@@ -830,11 +836,18 @@ class FindingsPipeline:
             fingerprint = previous.fingerprint
             if fingerprint in current_fingerprints:
                 continue
+            if lifecycle_sources is not None:
+                previous_sources = {
+                    item.strip() for item in previous.source.split(",") if item.strip()
+                }
+                if not previous_sources.intersection(lifecycle_sources):
+                    continue
             inferred = previous.model_copy(deep=True)
             if fingerprint in tested_fingerprints:
                 print(f"[*] ABSENT: {previous.type} on {previous.target}")
                 inferred.observation_status = ObservationStatus.ABSENT
-                inferred.status = FindingStatus.FIXED
+                if inferred.status != FindingStatus.FALSE_POSITIVE:
+                    inferred.status = FindingStatus.FIXED
                 inferred.evidence = [
                     "The relevant test was executed. The finding was not detected."
                 ]
