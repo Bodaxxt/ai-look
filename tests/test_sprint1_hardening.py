@@ -56,7 +56,9 @@ def test_load_valid_repo_config():
     assert settings.app.name == "AI Look"
     assert settings.app.log_level == "INFO"
     assert settings.database.path == "data/lifecycle.db"
-    assert settings.ai.enabled is False
+    assert settings.ai.enabled is True
+    assert settings.ai.provider == "groq-qwen"
+    assert settings.ai.api_key_env == "GROQ_API_KEY"
     assert settings.ai.trust_env is False
     assert settings.scan.max_concurrency == 3
     assert settings.scan.browser_disable_sandbox_for_dev is False

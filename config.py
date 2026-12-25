@@ -60,8 +60,10 @@ class AIConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = False
+    provider: str = Field(default="deterministic", min_length=1)
     base_url: str = Field(default="http://127.0.0.1:8080/v1", min_length=1)
-    model: str = Field(default="local", min_length=1)
+    model: str = Field(default="none", min_length=1)
+    api_key_env: Optional[str] = None
     timeout_seconds: float = Field(default=60.0, gt=0.0, le=600.0)
     trust_env: bool = False
     proxy: Optional[str] = None
@@ -96,10 +98,28 @@ class AIConfig(BaseModel):
             raise ValueError("ai.proxy must be a valid http(s):// or socks5:// URL")
         return cleaned
 
-    @staticmethod
-    def get_api_key() -> Optional[str]:
-        """Read optional AI API key from environment only (never from config.yaml)."""
-        key = os.environ.get("AI_LOOK_AI_API_KEY", "").strip()
+    @field_validator("provider")
+    @classmethod
+    def _validate_provider(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not cleaned:
+            raise ValueError("ai.provider must not be empty")
+        return cleaned
+
+    @field_validator("api_key_env")
+    @classmethod
+    def _validate_api_key_env(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not value.strip():
+            return None
+        cleaned = value.strip()
+        if not cleaned.replace("_", "").isalnum() or cleaned[0].isdigit():
+            raise ValueError("ai.api_key_env must be an environment variable name")
+        return cleaned
+
+    def get_api_key(self) -> Optional[str]:
+        """Read the provider key from its named environment variable only."""
+        env_name = self.api_key_env or "AI_LOOK_AI_API_KEY"
+        key = os.environ.get(env_name, "").strip()
         return key or None
 
 

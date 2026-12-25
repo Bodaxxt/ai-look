@@ -189,6 +189,7 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--enrich", action="store_true", help="Lookup CWE/CVE facts before reporting")
     report.add_argument("--offline", action="store_true")
     report.add_argument("--use-llm", action="store_true", help="Use configured LLM; template fallback on validation failure")
+    report.add_argument("--llm-profile", help="Provider profile name; see llm-profiles")
     report.add_argument("--output", help="Write report JSON to this path")
 
     pipeline_report = subparsers.add_parser(
@@ -205,8 +206,13 @@ def build_parser() -> argparse.ArgumentParser:
     pipeline_report.add_argument("--language", choices=("en", "ar"), default="en")
     pipeline_report.add_argument("--audience", choices=("technical", "executive"), default="technical")
     pipeline_report.add_argument("--offline", action="store_true", help="Knowledge lookup cache only")
-    pipeline_report.add_argument("--use-llm", action="store_true", help="Use configured LLM; disabled by default")
+    pipeline_report.add_argument("--use-llm", action="store_true", help="Use configured LLM; opt-in per command")
+    pipeline_report.add_argument("--llm-profile", help="Provider profile name; see llm-profiles")
     pipeline_report.add_argument("--output", help="Write pipeline JSON to this path")
+
+    subparsers.add_parser("llm-profiles", help="List replaceable LLM provider profiles")
+    llm_health = subparsers.add_parser("llm-health", help="Check LLM provider reachability without generation")
+    llm_health.add_argument("--llm-profile", help="Provider profile name; default from config/env")
 
     ml_rag_benchmark = subparsers.add_parser(
         "ml-rag-benchmark", help="Benchmark generic vs ML-guided RAG retrieval"
@@ -287,8 +293,26 @@ def _knowledge_updater(settings, *, index_path=None, update_dir=None):
     )
 
 
-def _llm_adapter(settings):
+def _llm_adapter(settings, profile_name=None):
+    """Resolve config/env/CLI into one replaceable provider adapter."""
+    import os
+    from llm_providers import get_profile
     from llm_report import OpenAICompatibleLLM
+
+    selected = profile_name or os.environ.get("AI_LOOK_LLM_PROFILE") or settings.ai.provider
+    if selected and selected != "custom":
+        profile = get_profile(selected)
+        return OpenAICompatibleLLM(
+            enabled=profile.enabled,
+            base_url=profile.base_url,
+            model=profile.model,
+            timeout=profile.timeout_seconds,
+            trust_env=settings.ai.trust_env,
+            proxy=settings.ai.proxy,
+            api_key=profile.api_key(),
+            provider=profile.name,
+            extra_payload=profile.extra_payload,
+        )
     return OpenAICompatibleLLM(
         enabled=settings.ai.enabled,
         base_url=settings.ai.base_url,
@@ -297,6 +321,7 @@ def _llm_adapter(settings):
         trust_env=settings.ai.trust_env,
         proxy=settings.ai.proxy,
         api_key=settings.ai.get_api_key(),
+        provider="custom",
     )
 
 
@@ -560,6 +585,16 @@ async def _run(args: argparse.Namespace) -> int:
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
 
+    if args.command == "llm-profiles":
+        from llm_providers import list_profiles
+        print(json.dumps([profile.public_dict() for profile in list_profiles()], indent=2, ensure_ascii=False))
+        return 0
+
+    if args.command == "llm-health":
+        result = _llm_adapter(settings, args.llm_profile).health_check()
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0 if result["reachable"] else 2
+
     if args.command == "report":
         from llm_report import OpenAICompatibleLLM, generate_report
         payload = json.loads(Path(args.input).read_text(encoding="utf-8"))
@@ -583,7 +618,7 @@ async def _run(args: argparse.Namespace) -> int:
             enrichment = _knowledge_service(settings, offline=args.offline).enrich(
                 cve_ids=cve_ids, cwe_ids=cwe_ids
             )
-        llm = _llm_adapter(settings) if args.use_llm else OpenAICompatibleLLM(enabled=False)
+        llm = _llm_adapter(settings, args.llm_profile) if args.use_llm else OpenAICompatibleLLM(enabled=False)
         result = generate_report(
             findings=findings, coverage=coverage, enrichment=enrichment,
             rag_results=rag_results, language=args.language,
@@ -616,7 +651,7 @@ async def _run(args: argparse.Namespace) -> int:
             coverage=coverage,
             rag_index=_load_rag_index(settings, args.index),
             knowledge=_knowledge_service(settings, offline=args.offline),
-            llm=_llm_adapter(settings) if args.use_llm else OpenAICompatibleLLM(enabled=False),
+            llm=_llm_adapter(settings, args.llm_profile) if args.use_llm else OpenAICompatibleLLM(enabled=False),
             ml_triage=triage,
             use_ml=use_ml,
             use_rag=not args.no_rag,
@@ -706,6 +741,9 @@ async def main(
 
 
 def cli(argv: Optional[Sequence[str]] = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     args = build_parser().parse_args(argv)
     try:
         return asyncio.run(_run(args))

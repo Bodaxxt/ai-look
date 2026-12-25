@@ -309,6 +309,8 @@ class OpenAICompatibleLLM:
         trust_env: bool = False,
         proxy: Optional[str] = None,
         api_key: Optional[str] = None,
+        provider: str = "custom",
+        extra_payload: Optional[Dict[str, Any]] = None,
         transport: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
     ):
         self.enabled = bool(enabled)
@@ -320,7 +322,49 @@ class OpenAICompatibleLLM:
         self.api_key = api_key if api_key is not None else os.environ.get(
             "AI_LOOK_AI_API_KEY", ""
         ).strip() or None
+        self.provider = provider
+        self.extra_payload = dict(extra_payload or {})
         self.transport = transport
+
+    def health_check(self) -> Dict[str, Any]:
+        """Check provider reachability without generating tokens or exposing secrets."""
+        result: Dict[str, Any] = {
+            "provider": self.provider,
+            "enabled": self.enabled,
+            "base_url": self.base_url,
+            "model": self.model,
+            "api_key_present": bool(self.api_key),
+            "reachable": False,
+            "status_code": None,
+            "error": None,
+        }
+        if not self.enabled:
+            result["error"] = "disabled"
+            return result
+        if self.transport is not None:
+            result["reachable"] = True
+            result["status_code"] = 200
+            return result
+        headers = {"Accept": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        kwargs: Dict[str, Any] = {
+            "timeout": min(self.timeout, 15.0),
+            "trust_env": self.trust_env,
+            "headers": headers,
+        }
+        if self.proxy:
+            kwargs["proxy"] = self.proxy
+        try:
+            with httpx.Client(**kwargs) as client:
+                response = client.get(f"{self.base_url}/models")
+            result["status_code"] = response.status_code
+            result["reachable"] = response.status_code < 500
+            if response.status_code >= 400:
+                result["error"] = f"http_{response.status_code}"
+        except Exception as exc:  # health output must stay secret-free
+            result["error"] = type(exc).__name__
+        return result
 
     def complete_json(self, messages: List[Dict[str, str]]) -> str:
         if not self.enabled:
@@ -331,6 +375,7 @@ class OpenAICompatibleLLM:
             "temperature": 0.1,
             "max_tokens": 2500,
             "response_format": {"type": "json_object"},
+            **self.extra_payload,
         }
         if self.transport is not None:
             data = self.transport(payload)

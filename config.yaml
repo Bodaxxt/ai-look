@@ -7,9 +7,13 @@ database:
   path: data/lifecycle.db
 
 ai:
-  enabled: false
-  base_url: http://127.0.0.1:8080/v1
-  model: local
+  # Remote LLM is opt-in per command with --use-llm. The profile supplies the
+  # endpoint/model; GROQ_API_KEY must be set in the environment, never here.
+  enabled: true
+  provider: groq-qwen
+  base_url: https://api.groq.com/openai/v1
+  model: qwen/qwen3.8-27b
+  api_key_env: GROQ_API_KEY
   timeout_seconds: 60
   trust_env: false
 
