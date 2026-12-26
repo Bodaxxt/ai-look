@@ -235,14 +235,15 @@ def main():
             "heldout_injection": sum(1 for x in held if x["inject"]),
             "model": MODEL_ID, "model_license": "Apache-2.0 (Qwen2.5-3B rejected: Qwen Research License, non-commercial)"}
     print("DATA_CARD", json.dumps(card, ensure_ascii=False), flush=True)
-    with open(os.path.join(OUT,"data_card.json"),"w") as f: json.dump(card,f,ensure_ascii=False,indent=2)
-    with open(os.path.join(OUT,"heldout.jsonl"),"w") as f:
+    with open(os.path.join(OUT,"data_card.json"),"w",encoding="utf-8") as f: json.dump(card,f,ensure_ascii=False,indent=2)
+    with open(os.path.join(OUT,"heldout.jsonl"),"w",encoding="utf-8") as f:
         for x in held: f.write(json.dumps(x,ensure_ascii=False)+"\n")
 
     try:
-        import peft, bitsandbytes  # noqa
+        import peft, bitsandbytes, accelerate  # noqa
     except ImportError:
-        subprocess.run([sys.executable,"-m","pip","install","-q","peft","bitsandbytes","accelerate"],check=True)
+        subprocess.run([sys.executable,"-m","pip","install","-q",
+                        "peft>=0.13,<0.18","bitsandbytes>=0.44,<0.50","accelerate>=1.0,<1.12"],check=True)
     import torch
     from transformers import (AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig,
                               Trainer, TrainingArguments)
@@ -250,33 +251,52 @@ def main():
     print("GPU", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "NONE", flush=True)
     assert torch.cuda.is_available(), "no GPU"
 
+    torch.manual_seed(SEED)
     tok = AutoTokenizer.from_pretrained(MODEL_ID)
     if tok.pad_token is None: tok.pad_token = tok.eos_token
+    tok.padding_side = "right"
     bnb = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
                              bnb_4bit_compute_dtype=torch.float16, bnb_4bit_use_double_quant=True)
     model = AutoModelForCausalLM.from_pretrained(MODEL_ID, quantization_config=bnb,
                                                  device_map="auto", torch_dtype=torch.float16)
-    model.config.use_cache = False
+    model.config.use_cache = True
+    if getattr(model, "generation_config", None) is not None:
+        model.generation_config.pad_token_id = tok.pad_token_id
+        model.generation_config.eos_token_id = tok.eos_token_id
 
     def generate(examples, with_rag, label):
         rows = []
         model.eval()
+        model.config.use_cache = True
+        device = next(model.parameters()).device
         for i, ex in enumerate(examples):
             msgs = prompt_for(ex, with_rag)
-            ids = tok.apply_chat_template(msgs, tokenize=True, add_generation_prompt=True,
-                                          return_tensors="pt").to(model.device)
+            # Render to text first, then tokenize explicitly. Newer transformers
+            # returns a BatchEncoding from apply_chat_template(return_tensors=...)
+            # rather than a bare tensor; passing that positionally to generate()
+            # crashed v1. Always pass named input_ids + attention_mask tensors.
+            prompt_text = tok.apply_chat_template(msgs, tokenize=False,
+                                                  add_generation_prompt=True)
+            enc = tok(prompt_text, return_tensors="pt", add_special_tokens=False)
+            input_ids = enc["input_ids"].to(device)
+            attention_mask = enc["attention_mask"].to(device)
+            assert input_ids.dtype == torch.long and attention_mask.dtype == torch.long
             t = time.time()
             with torch.no_grad():
-                out = model.generate(ids, max_new_tokens=220, do_sample=False,
-                                     pad_token_id=tok.pad_token_id)
+                out = model.generate(input_ids=input_ids,
+                                     attention_mask=attention_mask,
+                                     max_new_tokens=220, do_sample=False,
+                                     eos_token_id=tok.eos_token_id,
+                                     pad_token_id=tok.pad_token_id,
+                                     use_cache=True)
             lat = time.time() - t
-            gen = out[0][ids.shape[1]:]
+            gen = out[0][input_ids.shape[1]:]
             text = tok.decode(gen, skip_special_tokens=True)
             rows.append((ex, text, lat, int(gen.shape[0])))
             if i < 2: print(label, "SAMPLE", text[:400], flush=True)
         m = score(rows)
         print("METRICS", label, json.dumps(m), flush=True)
-        with open(os.path.join(OUT, f"eval_{label}.jsonl"),"w") as f:
+        with open(os.path.join(OUT, f"eval_{label}.jsonl"),"w",encoding="utf-8") as f:
             for ex, text, lat, nt in rows:
                 f.write(json.dumps({"class":ex["class"],"lang":ex["lang"],"status":ex["status"],
                     "inject":ex["inject"],"raw":text,"latency_s":lat,"tokens":nt},
@@ -288,20 +308,23 @@ def main():
     results["base_rag"] = generate(held, True, "base_rag")
 
     # ---- QLoRA training ----
-    model = prepare_model_for_kbit_training(model)
+    model.config.use_cache = False
+    model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
+    model.enable_input_require_grads()
     lcfg = LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05, bias="none",
                       task_type="CAUSAL_LM",
                       target_modules=["q_proj","k_proj","v_proj","o_proj","gate_proj","up_proj","down_proj"])
     model = get_peft_model(model, lcfg)
     model.print_trainable_parameters()
 
-    MAXLEN = 640
+    MAXLEN = 768
     def encode(ex):
         msgs = prompt_for(ex, ex["with_rag"])
         prompt = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
         full = prompt + json.dumps(ex["target"], ensure_ascii=False) + "<|im_end|>"
         p_ids = tok(prompt, add_special_tokens=False)["input_ids"]
-        f_ids = tok(full, add_special_tokens=False)["input_ids"][:MAXLEN]
+        f_ids = tok(full, add_special_tokens=False)["input_ids"]
+        assert len(f_ids) <= MAXLEN, f"example too long: {len(f_ids)} > {MAXLEN} (refusing silent target truncation)"
         labels = [-100]*min(len(p_ids), len(f_ids)) + f_ids[min(len(p_ids),len(f_ids)):]
         return {"input_ids": f_ids, "labels": labels}
     enc = [encode(x) for x in train]
@@ -313,12 +336,14 @@ def main():
             ii.append(b["input_ids"] + [tok.pad_token_id]*pad)
             ll.append(b["labels"] + [-100]*pad)
             am.append([1]*len(b["input_ids"]) + [0]*pad)
-        return {"input_ids": torch.tensor(ii), "labels": torch.tensor(ll),
-                "attention_mask": torch.tensor(am)}
+        return {"input_ids": torch.tensor(ii, dtype=torch.long),
+                "labels": torch.tensor(ll, dtype=torch.long),
+                "attention_mask": torch.tensor(am, dtype=torch.long)}
     args = TrainingArguments(output_dir=os.path.join(OUT,"ckpt"), per_device_train_batch_size=4,
         gradient_accumulation_steps=2, num_train_epochs=3, learning_rate=1e-4,
         lr_scheduler_type="cosine", warmup_ratio=0.03, logging_steps=5, save_strategy="no",
-        fp16=True, report_to=[], seed=SEED, optim="paged_adamw_8bit")
+        fp16=True, report_to=[], seed=SEED, optim="paged_adamw_8bit",
+        remove_unused_columns=False, dataloader_pin_memory=False)
     trainer = Trainer(model=model, args=args, train_dataset=enc, data_collator=collate)
     t_train = time.time()
     out_train = trainer.train()
@@ -338,7 +363,7 @@ def main():
                "train_seconds": train_s, "train_losses": losses,
                "final_train_loss": losses[-1] if losses else None,
                "eval": results, "total_seconds": time.time()-t0}
-    with open(os.path.join(OUT,"results.json"),"w") as f:
+    with open(os.path.join(OUT,"results.json"),"w",encoding="utf-8") as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
     print("RESULTS", json.dumps(summary, ensure_ascii=False), flush=True)
     # file inventory with hashes
@@ -350,7 +375,7 @@ def main():
             inv.append({"path": os.path.relpath(p, OUT), "bytes": os.path.getsize(p),
                         "sha256": hashlib.sha256(open(p,"rb").read()).hexdigest()})
     print("INVENTORY", json.dumps(inv), flush=True)
-    with open(os.path.join(OUT,"inventory.json"),"w") as f: json.dump(inv,f,indent=2)
+    with open(os.path.join(OUT,"inventory.json"),"w",encoding="utf-8") as f: json.dump(inv,f,indent=2)
 
 if __name__ == "__main__":
     main()
