@@ -20,6 +20,7 @@ from .app_logic import AppLogicAdapter
 from .approvals import ApprovalGate, ApprovalLevel
 from .assets import TargetSurfaceDiscoveryAdapter
 from .auth_session import SessionVault
+from .authz_intelligence import AuthzIntelligenceVerifier, DeclarativeAuthzSpec
 from .budget import BudgetManager
 from .cmd import CommandInjectionDetector
 from .exposure_assessor import ExposureAssessor
@@ -95,6 +96,7 @@ def build_default_tool_registry(
     approval_gate: Optional[ApprovalGate] = None,
     enable_lab_fixtures: bool = False,
     session_vault: Optional[SessionVault] = None,
+    authz_specs: Optional[Sequence[DeclarativeAuthzSpec]] = None,
 ) -> ToolRegistry:
     """Register all supported Adapter 2 capabilities into one governed ToolRegistry."""
     gate = approval_gate or ApprovalGate()
@@ -248,7 +250,24 @@ def build_default_tool_registry(
     async def _h_authz(_c, inp: UrlInput):
         if session_vault is None:
             return ToolExecutionResult("authz.matrix", "SKIPPED", TestOutcome.SKIPPED, 0, "no SessionVault configured")
-        return ToolExecutionResult("authz.matrix", "OK", TestOutcome.INCONCLUSIVE, 0, "authz matrix requires AuthzEndpointSpec list")
+        matching = [s for s in (authz_specs or ()) if s.endpoint_url.split("?", 1)[0] == inp.url.split("?", 1)[0]]
+        if not matching:
+            return ToolExecutionResult("authz.matrix", "OK", TestOutcome.INCONCLUSIVE, 0, "no DeclarativeAuthzSpec matched endpoint; status-only inference forbidden")
+        verifier = AuthzIntelligenceVerifier(engine, scope, session_vault, budget_manager=budget, scan_id=scan_id)
+        total_reqs = 0
+        any_verified = False
+        any_rejected = False
+        for spec in matching:
+            _comps, reps = await verifier.verify_spec(spec)
+            for rep in reps:
+                total_reqs += rep.request_count
+                orch.record_verification_report(rep, test_family="AUTHZ_INTELLIGENCE")
+                if rep.outcome == VerificationOutcome.VERIFIED:
+                    any_verified = True
+                elif rep.outcome == VerificationOutcome.REJECTED:
+                    any_rejected = True
+        out = TestOutcome.PRESENT if any_verified else (TestOutcome.ABSENT if any_rejected else TestOutcome.INCONCLUSIVE)
+        return ToolExecutionResult("authz.matrix", "OK", out, total_reqs, f"evaluated {len(matching)} authz spec(s)")
 
     # Register all 24 governed capabilities.
     reg.register(ToolSpec("surface.discover", "Bounded GET discovery", ToolRiskLevel.PASSIVE, ApprovalLevel.AUTO, UrlInput, lambda i: [(i.url, "GET")], (RECON_DISCOVERY_WORKER,), 1, ("OBSERVATION",), _h_discover))
@@ -304,6 +323,8 @@ class Adapter2PipelineRunner:
         seed_parameter_values: Optional[Dict[str, str]] = None,
         source_hint_bundle: Optional[SourceHintBundle] = None,
         check_exposures: bool = True,
+        session_vault: Optional[SessionVault] = None,
+        authz_specs: Optional[Sequence[DeclarativeAuthzSpec]] = None,
     ) -> None:
         self.orchestrator = orchestrator
         self.approval_gate = approval_gate or ApprovalGate()
@@ -313,6 +334,8 @@ class Adapter2PipelineRunner:
         self.seed_parameter_values = dict(seed_parameter_values or {})
         self.source_hint_bundle = source_hint_bundle
         self.check_exposures = bool(check_exposures)
+        self.session_vault = session_vault
+        self.authz_specs = list(authz_specs or ())
 
     async def run(
         self,
@@ -334,6 +357,8 @@ class Adapter2PipelineRunner:
             self.orchestrator,
             approval_gate=self.approval_gate,
             enable_lab_fixtures=self.enable_lab_fixtures,
+            session_vault=self.session_vault,
+            authz_specs=self.authz_specs,
         )
         planner = AutonomousPlanner(
             inventory=self.orchestrator.asset_inventory,

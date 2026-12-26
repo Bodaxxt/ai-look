@@ -186,6 +186,8 @@ def build_default_retest_runners(
     scan_id: str,
     enable_lab_fixtures: bool = False,
     seed_parameter_values: Optional[Dict[str, str]] = None,
+    session_vault: Any = None,
+    authz_specs: Optional[Sequence[Any]] = None,
 ) -> Dict[str, RetestRunner]:
     """Build real deterministic RetestRunner callbacks for all supported families."""
     from .api_security import APISecurityAdapter
@@ -305,7 +307,39 @@ def build_default_retest_runners(
             candidate_fp=f.fingerprint or f.id,
         )
 
+    async def _retest_authz(f: Finding) -> VerificationReport:
+        if session_vault is None or not authz_specs:
+            return VerificationReport(
+                candidate_fingerprint=f.fingerprint or f.id,
+                finding_fingerprint=f.fingerprint or f.id,
+                finding_type=f.type, target=f.target, parameter=f.parameter,
+                method=f.method or "GET", strategy="authz_intelligence_v1",
+                outcome=VerificationOutcome.INCONCLUSIVE,
+                reason="retest requires SessionVault and DeclarativeAuthzSpec list",
+                cwe_id=f.cwe_id, severity=f.severity.value,
+            )
+        from .authz_intelligence import AuthzIntelligenceVerifier
+        verifier = AuthzIntelligenceVerifier(request_engine, scope_engine, session_vault, budget_manager=budget_manager, scan_id=scan_id)
+        for spec in authz_specs:
+            if spec.endpoint_url.split("?", 1)[0] == f.target.split("?", 1)[0]:
+                _comps, reps = await verifier.verify_spec(spec)
+                for rep in reps:
+                    if rep.finding_type == f.type:
+                        return rep.model_copy(update={"finding_fingerprint": f.fingerprint or rep.finding_fingerprint})
+        return VerificationReport(
+            candidate_fingerprint=f.fingerprint or f.id,
+            finding_fingerprint=f.fingerprint or f.id,
+            finding_type=f.type, target=f.target, parameter=f.parameter,
+            method=f.method or "GET", strategy="authz_intelligence_v1",
+            outcome=VerificationOutcome.INCONCLUSIVE,
+            reason="no matching DeclarativeAuthzSpec found for finding retest",
+            cwe_id=f.cwe_id, severity=f.severity.value,
+        )
+
     return {
+        "BROKEN_OBJECT_LEVEL_AUTHORIZATION": _retest_authz,
+        "BROKEN_FUNCTION_LEVEL_AUTHORIZATION": _retest_authz,
+        "BROKEN_AUTHENTICATION": _retest_authz,
         "SQL_INJECTION": _retest_sqli,
         "XSS": _retest_xss,
         "DOM_XSS": _retest_ext_xss,
