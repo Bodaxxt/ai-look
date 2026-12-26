@@ -1,0 +1,184 @@
+import React from 'react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../App';
+
+const MOCK_HEALTH = {
+  status: 'ok',
+  service: 'ai-look-local-api',
+  started_at: '2026-12-26T17:00:00Z',
+  db_name: 'lifecycle.db',
+  active_background_jobs: 0,
+  protected_invariants: {
+    core_engine: 'UNMODIFIED_AUTHORITATIVE',
+    scope_engine: 'FAIL_CLOSED_ENFORCED',
+    request_engine: 'CANONICAL_DNS_PINNED',
+    ai_decision_authority: false,
+  },
+  adapters: [
+    { id: 'adapter1', name: 'Pre-Deployment Analysis', status: 'PRE_DEPLOYMENT_SEPARATED', ui_connected: false },
+    { id: 'adapter2', name: 'Authorized Live Pentesting', status: 'LIVE_ENGINE_ACTIVE', ui_connected: true },
+    { id: 'adapter3', name: 'Continuous Security Partner', status: 'CONTINUOUS_SEPARATED', ui_connected: false },
+  ],
+};
+
+const MOCK_OVERVIEW = {
+  counts: {
+    missions_total: 1,
+    missions_active: 0,
+    waiting_approvals: 1,
+    confirmed_findings_live: 1,
+    confirmed_findings_artifacts: 2,
+    unverified_candidates: 3,
+    discovered_assets: 4,
+    app_graph_nodes: 5,
+    reports_count: 1,
+    ai_models_ready: 0,
+    ai_slots_total: 10,
+  },
+  recent_missions: [
+    {
+      mission_id: 'm-alpha',
+      project_id: 'lab',
+      scan_id: 's1',
+      target_url: 'http://127.0.0.1:13000/',
+      objective: 'Test objective',
+      status: 'WAITING_APPROVAL',
+      active_cycle: 1,
+      max_request_budget: 50,
+      checkpoint_seq: 1,
+      recovery_count: 0,
+    },
+  ],
+  recent_findings: [],
+  recent_events: [],
+  ai_summary: { ready_models: 0, total_slots: 10, restricted_slots: 1, authoritative_security_decision: false },
+  active_jobs: [],
+};
+
+describe('AI Look Web Platform', () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.includes('/api/v1/health')) {
+          return new Response(JSON.stringify(MOCK_HEALTH), { status: 200 });
+        }
+        if (url.includes('/api/v1/overview')) {
+          return new Response(JSON.stringify(MOCK_OVERVIEW), { status: 200 });
+        }
+        if (url.includes('/api/v1/findings')) {
+          return new Response(
+            JSON.stringify({
+              confirmed_findings: [
+                {
+                  id: 'f1',
+                  type: 'SECURITY_MISCONFIGURATION',
+                  target: 'http://127.0.0.1:13000/',
+                  severity: 'LOW',
+                  status: 'OPEN',
+                  origin: 'LIVE_CORE_DB',
+                  promoted: true,
+                },
+              ],
+              unverified_candidates: [
+                {
+                  finding_type: 'SQL_INJECTION',
+                  target: 'http://127.0.0.1:13000/search',
+                  parameter: 'q',
+                  promoted: false,
+                  origin: 'ARTIFACT_REPORT',
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/api/v1/ai/overview')) {
+          return new Response(
+            JSON.stringify({
+              authoritative_security_decision: false,
+              default_model_id: null,
+              providers: [],
+              presets: [],
+              readiness_slots: [
+                {
+                  slot_id: 'anthropic_mythos_class',
+                  provider: 'Anthropic',
+                  model_family: 'Mythos-class restricted',
+                  state: 'ACCESS_RESTRICTED_UNAVAILABLE',
+                  notes: 'slot reserved; unavailable without authorized provider access',
+                },
+              ],
+              specialist_roles: [],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/api/v1/benchmarks/dataset')) {
+          return new Response(
+            JSON.stringify({
+              dataset_id: 'ailook-eval-v1',
+              version: '1.0.0',
+              description: 'Eval dataset',
+              by_modality: { SYNTHETIC_FIXTURE: 7 },
+              vulnerable_count: 6,
+              safe_count: 5,
+              scenarios: [],
+              history: [],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ missions: [], files: [], graphs: [], events: [], db_scans: [], artifact_files: [], active_jobs: [], sessions: [] }), { status: 200 });
+      }),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('renders Command Center with separated adapter statuses and honest AI readiness', async () => {
+    render(<App />);
+    expect(await screen.findByText(/Autonomy explores\./i)).toBeInTheDocument();
+    expect(screen.getByText('m-alpha')).toBeInTheDocument();
+    expect(screen.getByText('No live models configured')).toBeInTheDocument();
+    expect(screen.getAllByText('SEPARATED').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('keeps Confirmed Findings strictly separated from Unverified Candidates', async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: /Findings & Evidence/i }));
+    expect(await screen.findByText('SECURITY_MISCONFIGURATION')).toBeInTheDocument();
+    expect(screen.queryByText('SQL_INJECTION')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Unverified Candidates/i }));
+    expect(await screen.findByText('SQL_INJECTION')).toBeInTheDocument();
+    expect(screen.getByText(/passed deterministic proof verification/i)).toBeInTheDocument();
+  });
+
+  it('shows unavailable restricted AI models and benchmark harness disclosure honestly', async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: /AI Orchestration/i }));
+    expect(await screen.findByText('RESTRICTED')).toBeInTheDocument();
+    expect(screen.getByText(/authoritative_security_decision = false/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Benchmarks/i }));
+    expect(await screen.findByText(/Scripted Reference Harness Disclosure/i)).toBeInTheDocument();
+  });
+
+  it('degrades gracefully when the local backend is unreachable', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('ECONNREFUSED');
+      }),
+    );
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText(/Backend unavailable\./i)).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: /Retry Connection/i })).toBeInTheDocument();
+  });
+});

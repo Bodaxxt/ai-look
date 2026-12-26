@@ -1,0 +1,70 @@
+/* Obsidian Telemetry / Precision Instrument Design Tokens */
+
+:root,
+[data-theme="dark"] {
+  --bg-canvas: #06090e;
+  --bg-surface: #0b1018;
+  --bg-elevated: #111824;
+  --bg-hover: #172132;
+  --bg-glass: rgba(11, 16, 24, 0.82);
+
+  --border-subtle: rgba(148, 163, 184, 0.12);
+  --border-strong: rgba(148, 163, 184, 0.24);
+  --border-accent: rgba(34, 211, 238, 0.36);
+
+  --text-primary: #e8eef6;
+  --text-secondary: #9fb0c6;
+  --text-muted: #6c7f99;
+
+  --accent-cyan: #22d3ee;
+  --accent-cyan-soft: rgba(34, 211, 238, 0.14);
+  --accent-emerald: #10b981;
+  --accent-emerald-soft: rgba(16, 185, 129, 0.14);
+  --accent-amber: #f59e0b;
+  --accent-amber-soft: rgba(245, 158, 11, 0.15);
+  --accent-crimson: #f43f5e;
+  --accent-crimson-soft: rgba(244, 63, 94, 0.15);
+  --accent-violet: #a78bfa;
+  --accent-violet-soft: rgba(167, 139, 250, 0.15);
+
+  --grid-dot: rgba(148, 163, 184, 0.1);
+  --horizon-glow: rgba(34, 211, 238, 0.08);
+  --shadow-elevated: 0 18px 48px rgba(0, 0, 0, 0.52);
+}
+
+[data-theme="light"] {
+  --bg-canvas: #f4f7fb;
+  --bg-surface: #ffffff;
+  --bg-elevated: #edf2f8;
+  --bg-hover: #e2e9f2;
+  --bg-glass: rgba(255, 255, 255, 0.88);
+
+  --border-subtle: rgba(15, 23, 42, 0.11);
+  --border-strong: rgba(15, 23, 42, 0.22);
+  --border-accent: rgba(8, 145, 178, 0.42);
+
+  --text-primary: #0b1220;
+  --text-secondary: #3b4b63;
+  --text-muted: #64748b;
+
+  --accent-cyan: #0891b2;
+  --accent-cyan-soft: rgba(8, 145, 178, 0.12);
+  --accent-emerald: #059669;
+  --accent-emerald-soft: rgba(5, 150, 105, 0.12);
+  --accent-amber: #d97706;
+  --accent-amber-soft: rgba(217, 119, 6, 0.12);
+  --accent-crimson: #e11d48;
+  --accent-crimson-soft: rgba(225, 29, 72, 0.11);
+  --accent-violet: #7c3aed;
+  --accent-violet-soft: rgba(124, 58, 237, 0.11);
+
+  --grid-dot: rgba(15, 23, 42, 0.075);
+  --horizon-glow: rgba(8, 145, 178, 0.07);
+  --shadow-elevated: 0 14px 36px rgba(15, 23, 42, 0.12);
+}
+
+:root {
+  --font-display: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --font-sans: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}

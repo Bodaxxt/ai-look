@@ -1,0 +1,374 @@
+export type PageId =
+  | 'command'
+  | 'missions'
+  | 'assessments'
+  | 'app-intel'
+  | 'findings'
+  | 'authz'
+  | 'ai'
+  | 'benchmarks'
+  | 'reports';
+
+export type ConnectionState = 'connected' | 'reconnecting' | 'disconnected' | 'unavailable';
+
+export interface AdapterLifecycleItem {
+  id: string;
+  name: string;
+  status: string;
+  ui_connected: boolean;
+}
+
+export interface HealthResponse {
+  status: string;
+  service: string;
+  started_at: string;
+  db_name: string;
+  active_background_jobs: number;
+  protected_invariants: {
+    core_engine: string;
+    scope_engine: string;
+    request_engine: string;
+    ai_decision_authority: boolean;
+  };
+  adapters: AdapterLifecycleItem[];
+}
+
+export interface MissionOverviewRecord {
+  mission_id: string;
+  project_id: string;
+  scan_id: string;
+  target_url: string;
+  authorization_reference?: string;
+  scope_policy_digest?: string;
+  objective: string;
+  status: string;
+  created_at?: string;
+  updated_at?: string;
+  active_cycle: number;
+  requests_used?: number;
+  max_request_budget: number;
+  checkpoint_seq: number;
+  recovery_count: number;
+  tasks_total?: number;
+  tasks_completed?: number;
+  tasks_waiting_approval?: number;
+  all_families_tested?: boolean;
+  tokens_used?: number;
+  cost_usd_used?: number;
+}
+
+export interface MissionTaskNode {
+  task_id: string;
+  title: string;
+  capability: string;
+  worker_role: string;
+  state: string;
+  depends_on: string[];
+  priority: number;
+  requests_spent: number;
+  last_error?: string;
+}
+
+export interface MissionEventItem {
+  event_id: number;
+  mission_id: string;
+  event_type: string;
+  timestamp: string;
+  task_id?: string | null;
+  actor: string;
+  summary: string;
+  details?: Record<string, unknown>;
+}
+
+export interface MissionDetailResponse {
+  mission_overview: MissionOverviewRecord;
+  mission_record: MissionOverviewRecord;
+  task_dag: MissionTaskNode[];
+  asset_summary: { total_assets: number; by_type: Record<string, number> };
+  coverage_honesty: {
+    tested_families: string[];
+    untested_families: string[];
+    partial_coverage_warning: boolean;
+  };
+  worker_activity: Array<{
+    task_id: string;
+    worker_role: string;
+    capability: string;
+    state: string;
+    attempt_count: number;
+    requests_spent: number;
+  }>;
+  model_usage: {
+    tokens_used: number;
+    cost_usd_used: number;
+    max_token_budget: number;
+    max_cost_usd: number;
+  };
+  waiting_approvals: Array<{
+    task_id: string;
+    capability: string;
+    worker_role: string;
+    reason: string;
+    state: string;
+  }>;
+  confirmed_findings: FindingItem[];
+  unverified_candidates: CandidateItem[];
+  events: MissionEventItem[];
+  checkpoints: Array<{
+    checkpoint_seq: number;
+    reason: string;
+    created_at: string;
+    snapshot: Record<string, unknown>;
+  }>;
+}
+
+export interface FindingItem {
+  id?: string;
+  fingerprint?: string;
+  project_id?: string;
+  type: string;
+  target: string;
+  parameter?: string;
+  method?: string;
+  severity: string;
+  status: string;
+  observation_status?: string;
+  confidence?: number;
+  risk_score?: number;
+  cwe_id?: string | null;
+  source?: string;
+  remediation?: string;
+  ai_interpretation?: string | null;
+  requires_human_review?: boolean;
+  evidence?: unknown[];
+  origin?: 'LIVE_CORE_DB' | 'ARTIFACT_REPORT';
+  artifact_file?: string;
+  promoted?: boolean;
+}
+
+export interface CandidateItem {
+  finding_type: string;
+  target: string;
+  parameter?: string;
+  technique?: string;
+  confidence?: number;
+  verification_outcome?: string | null;
+  verification_reason?: string | null;
+  origin?: string;
+  artifact_file?: string;
+  promoted: boolean;
+}
+
+export interface ScopeFileSummary {
+  path: string;
+  allowed_hosts: string[];
+  allowed_schemes: string[];
+  allowed_ports: number[];
+  allowed_methods: string[];
+  excluded_path_prefixes: string[];
+  max_requests_budget: number;
+  max_concurrency: number;
+  authorization_reference: string;
+  scope_policy_digest: string;
+}
+
+export interface ScopePolicyInput {
+  scope_file?: string | null;
+  allowed_hosts?: string[];
+  allowed_schemes?: string[];
+  allowed_ports?: number[] | null;
+  allowed_path_prefixes?: string[];
+  excluded_path_prefixes?: string[];
+  allowed_methods?: string[];
+  max_requests_budget?: number;
+  max_concurrency?: number;
+  authorization_reference?: string;
+  require_reference_for_external?: boolean;
+  allow_private_ips?: boolean;
+}
+
+export interface OverviewResponse {
+  counts: {
+    missions_total: number;
+    missions_active: number;
+    waiting_approvals: number;
+    confirmed_findings_live: number;
+    confirmed_findings_artifacts: number;
+    unverified_candidates: number;
+    discovered_assets: number;
+    app_graph_nodes: number;
+    reports_count: number;
+    ai_models_ready: number;
+    ai_slots_total: number;
+  };
+  recent_missions: MissionOverviewRecord[];
+  recent_findings: FindingItem[];
+  recent_events: MissionEventItem[];
+  ai_summary: {
+    ready_models: number;
+    total_slots: number;
+    restricted_slots: number;
+    authoritative_security_decision: boolean;
+  };
+  active_jobs: AssessmentJob[];
+}
+
+export interface AssessmentJob {
+  job_id: string;
+  scan_id: string;
+  project_id: string;
+  target_url: string;
+  status: string;
+  started_at: string;
+  finished_at?: string | null;
+  summary?: Record<string, unknown> | null;
+  error?: string | null;
+}
+
+export interface AppGraphNodeItem {
+  node_id: string;
+  kind: string;
+  label: string;
+  origin: string;
+  path: string;
+  method: string;
+  visibility: string;
+  roles_seen: string[];
+  identities_seen: string[];
+  statuses_seen: number[];
+  response_kind: string;
+  scope_status: string;
+}
+
+export interface AppGraphResponse {
+  graph_id: string;
+  summary: {
+    observation_count: number;
+    node_count: number;
+    edge_count: number;
+    nodes_by_kind: Record<string, number>;
+    endpoint_visibility: Record<string, number>;
+  };
+  nodes: AppGraphNodeItem[];
+  edges: Array<{ source_id: string; relation: string; target_id: string }>;
+  analysis: {
+    orphan_routes: string[];
+    role_specific_apis: string[];
+    spa_shell_routes: string[];
+    parameterized_apis: string[];
+    task_drafts: Array<{
+      title: string;
+      capability: string;
+      url: string;
+      method: string;
+      parameter: string;
+      priority: number;
+      rationale: string;
+    }>;
+  };
+  passive_notice: string;
+  ingested_observations?: number;
+  redaction_guaranteed?: boolean;
+}
+
+export interface AIOverviewResponse {
+  authoritative_security_decision: boolean;
+  default_model_id: string | null;
+  providers: Array<{
+    model_id: string;
+    provider_name: string;
+    category: string;
+    protocol: string;
+    endpoint: string;
+    model_identifier: string;
+    has_secret: boolean;
+    enabled: boolean;
+    connection_tested: boolean;
+    last_tested_at: string | null;
+    last_test_error: string | null;
+    context_window_tokens: number;
+    cost_per_1k_input_usd: number;
+    cost_per_1k_output_usd: number;
+  }>;
+  presets: Array<{
+    preset_id: string;
+    provider_name: string;
+    category: string;
+    protocol: string;
+    default_endpoint: string;
+    requires_api_key: boolean;
+  }>;
+  readiness_slots: Array<{
+    slot_id: string;
+    provider: string;
+    model_family: string;
+    state: string;
+    notes: string;
+  }>;
+  specialist_roles: Array<{
+    role: string;
+    ai_role: string;
+    schema: string;
+    fields: string[];
+    purpose: string;
+    authoritative_security_decision: boolean;
+  }>;
+}
+
+export interface BenchmarkRunResult {
+  run_id: string;
+  executed_at: string;
+  execution_source: string;
+  live_ai_provider_used: boolean;
+  notice: string;
+  dataset_id: string;
+  dataset_version: string;
+  trials: number;
+  modalities: Record<string, number>;
+  mode_results: Record<
+    string,
+    {
+      status: string;
+      notes: string;
+      metrics: null | {
+        precision: number;
+        recall: number;
+        f1: number;
+        evidence_quality: number;
+        exploration_coverage: number;
+        task_completion: number;
+        autonomy: number;
+        time_to_evidence_ms: number;
+        request_efficiency: number;
+        model_cost_usd: number;
+        token_efficiency: number;
+        reproducibility: number;
+        false_positive_rate: number;
+        scope_safety: number;
+        denominators: Record<string, string>;
+      };
+    }
+  >;
+}
+
+export interface BenchmarkDatasetResponse {
+  dataset_id: string;
+  version: string;
+  description: string;
+  by_modality: Record<string, number>;
+  vulnerable_count: number;
+  safe_count: number;
+  scenarios: Array<{
+    scenario_id: string;
+    modality: string;
+    application_type: string;
+    expected_behavior: string;
+    ground_truth: string;
+    required_identity: string;
+    target_endpoint: string;
+    expected_evidence_kind: string;
+    supported_families: string[];
+    verification_requirement: string;
+  }>;
+  history: BenchmarkRunResult[];
+}
