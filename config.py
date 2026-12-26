@@ -171,6 +171,22 @@ class RagConfig(BaseModel):
     method: Literal["bm25", "tfidf", "hybrid", "hybrid_rerank"] = "hybrid_rerank"
 
 
+class EnrichmentConfig(BaseModel):
+    """Unified advisory enrichment applied to every finding path.
+
+    ML/RAG are local and on by default; authoritative lookup is cache-only
+    unless explicitly set to "network". LLM stays opt-in via ai.enabled /
+    --use-llm and is never part of default enrichment.
+    """
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    ml: bool = True
+    rag: bool = True
+    lookup: Literal["off", "cache", "network"] = "cache"
+    max_findings: int = Field(default=500, ge=1, le=10000)
+
+
 class ApiConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -194,6 +210,7 @@ class Settings(BaseModel):
     ml: MLConfig = Field(default_factory=MLConfig)
     knowledge: KnowledgeConfig = Field(default_factory=KnowledgeConfig)
     rag: RagConfig = Field(default_factory=RagConfig)
+    enrichment: EnrichmentConfig = Field(default_factory=EnrichmentConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
 
 

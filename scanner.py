@@ -142,6 +142,7 @@ async def run_scan(
     skipped: List[Dict[str, str]] = []
     blocked: List[Dict[str, str]] = []
     fingerprint_signals: List[Dict[str, str]] = []
+    discovery_summary: Dict[str, Any] = {}
 
     try:
         async with asyncio.timeout(options.max_seconds):
@@ -158,6 +159,7 @@ async def run_scan(
                 ),
             )
             crawl = await crawler.crawl(options.target_url)
+            discovery_summary = orchestrator.ingest_crawl_result(crawl)
             skipped.extend(crawl.skipped)
             blocked.extend(crawl.blocked)
 
@@ -283,6 +285,11 @@ async def run_scan(
         ],
         "skipped": skipped,
         "blocked": blocked,
+        "discovery": discovery_summary or assessment.discovery_summary,
+        "assets": [a.to_dict() for a in assessment.assets],
+        "exploration_ledger": assessment.exploration_ledger,
+        "enrichment": assessment.enrichment_summary,
+        "planner_context": assessment.planner_context,
         "reason": assessment.reason,
         "evidence_count": assessment.evidence_count,
     }

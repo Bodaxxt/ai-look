@@ -88,7 +88,7 @@ def finding_query_text(finding: Dict[str, Any]) -> str:
         finding.get("parameter"), finding.get("source"),
         " ".join(str(item) for item in evidence[:5]),
     ]
-    return _clean_text(" ".join(str(part) for part in parts if part), 1400)
+    return _clean_text(" ".join(str(part) for part in parts if part).replace("_", " ").replace("-", " "), 1400)
 
 
 def annotate_finding_dict(

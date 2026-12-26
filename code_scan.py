@@ -123,6 +123,11 @@ async def run_code_scan(
         "candidates": sum(f.status.value == "OPEN" for f in present),
         "fixed": sum(f.status.value == "FIXED" for f in findings),
         "reopened": sum(f.status.value == "REOPENED" for f in present),
+        "enrichment": (
+            pipeline.enricher.status()
+            if getattr(pipeline, "enricher", None) is not None
+            else {"enabled": False}
+        ),
     }
     reporter = Reporter()
     if json_path:

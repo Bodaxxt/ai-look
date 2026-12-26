@@ -92,6 +92,9 @@ class Finding(BaseModel):
     ml_priority_adjustment: float = 0.0
     ml_model_version: Optional[str] = None
     ml_reasons: List[str] = Field(default_factory=list)
+    # Unified advisory enrichment (ML/RAG/lookup/priority provenance).
+    # Never authoritative: status/severity/CWE/CVSS stay deterministic.
+    enrichment: Dict[str, Any] = Field(default_factory=dict)
 
 
 # ==========================================
@@ -440,6 +443,7 @@ class DatabaseManager:
                 ml_priority_adjustment REAL DEFAULT 0,
                 ml_model_version TEXT,
                 ml_reasons TEXT DEFAULT '[]',
+                enrichment TEXT DEFAULT '{}',
                 UNIQUE(scan_id, finding_id),
                 FOREIGN KEY(scan_id) REFERENCES scans(id),
                 FOREIGN KEY(finding_id) REFERENCES findings(id)
@@ -472,6 +476,7 @@ class DatabaseManager:
             "ml_priority_adjustment": "REAL DEFAULT 0",
             "ml_model_version": "TEXT",
             "ml_reasons": "TEXT DEFAULT '[]'",
+            "enrichment": "TEXT DEFAULT '{}'",
         }
         for column, definition in scan_finding_columns.items():
             if column not in columns:
@@ -521,7 +526,8 @@ class DatabaseManager:
                 sf.ml_false_positive_risk,
                 sf.ml_priority_adjustment,
                 sf.ml_model_version,
-                sf.ml_reasons
+                sf.ml_reasons,
+                sf.enrichment
             FROM findings f
             JOIN scan_findings sf ON f.id = sf.finding_id
             JOIN scans s ON sf.scan_id = s.id
@@ -582,6 +588,7 @@ class DatabaseManager:
                         ml_priority_adjustment=row[27] or 0.0,
                         ml_model_version=row[28],
                         ml_reasons=(json.loads(row[29]) if row[29] else []),
+                        enrichment=(json.loads(row[30]) if len(row) > 30 and row[30] else {}),
                     )
                 )
         return findings
@@ -732,9 +739,10 @@ class DatabaseManager:
                         ml_false_positive_risk,
                         ml_priority_adjustment,
                         ml_model_version,
-                        ml_reasons
+                        ml_reasons,
+                        enrichment
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(scan_id, finding_id)
                     DO UPDATE SET
                         observation_status = excluded.observation_status,
@@ -758,7 +766,8 @@ class DatabaseManager:
                         ml_false_positive_risk = excluded.ml_false_positive_risk,
                         ml_priority_adjustment = excluded.ml_priority_adjustment,
                         ml_model_version = excluded.ml_model_version,
-                        ml_reasons = excluded.ml_reasons
+                        ml_reasons = excluded.ml_reasons,
+                        enrichment = excluded.enrichment
                 """, (
                     scan_id,
                     actual_finding_id,
@@ -784,6 +793,7 @@ class DatabaseManager:
                     finding.ml_priority_adjustment,
                     finding.ml_model_version,
                     json.dumps(finding.ml_reasons),
+                    json.dumps(finding.enrichment or {}),
                 ))
             await self.conn.commit()
         except Exception as error:
@@ -827,6 +837,8 @@ class FindingsPipeline:
         ai_layer: Optional[AIAnalysisLayer] = None,
         browser_disable_sandbox_for_dev: bool = False,
         ml_triage: Any = None,
+        enricher: Any = None,
+        enrich_findings: bool = True,
     ):
         self.dedup_engine = DeduplicationEngine()
         self.risk_engine = RiskScoringEngine()
@@ -835,6 +847,18 @@ class FindingsPipeline:
         self.enable_ai = enable_ai
         self.browser_disable_sandbox_for_dev = bool(browser_disable_sandbox_for_dev)
         self.ml_triage = ml_triage
+        if enricher is not None:
+            self.enricher = enricher
+        elif enrich_findings:
+            if ml_triage is not None:
+                # Explicitly injected ML model wins over the default artifact.
+                from enrichment import FindingEnricher
+                self.enricher = FindingEnricher(ml_triage=ml_triage)
+            else:
+                from enrichment import default_enricher
+                self.enricher = default_enricher()
+        else:
+            self.enricher = None
         self.ai_semaphore = asyncio.Semaphore(ai_concurrency)
 
     @classmethod
@@ -848,6 +872,8 @@ class FindingsPipeline:
             proxy=settings.ai.proxy,
             api_key=settings.ai.get_api_key(),
         )
+        from enrichment import EnrichmentOptions, FindingEnricher
+        enricher = FindingEnricher(EnrichmentOptions.from_settings(settings))
         ml_triage = None
         if getattr(settings, "ml", None) is not None and settings.ml.enabled:
             from ml_triage import MLTriage
@@ -864,6 +890,7 @@ class FindingsPipeline:
             ai_layer=ai_layer,
             browser_disable_sandbox_for_dev=settings.scan.browser_disable_sandbox_for_dev,
             ml_triage=ml_triage,
+            enricher=enricher,
         )
 
     async def analyze_with_limit(self, finding: Finding) -> Finding:
@@ -942,7 +969,20 @@ class FindingsPipeline:
 
         for finding in unique_findings:
             self.risk_engine.calculate_risk(finding)
-        if self.ml_triage is not None:
+        # Unified advisory enrichment: every PRESENT finding from every
+        # source (DAST/SAST/SCA/authz/Nuclei/retest) passes ML + lookup +
+        # ML-guided RAG here, once, before persistence. ABSENT/NOT_TESTED
+        # keep their previous enrichment and are never reclassified.
+        present = [
+            f for f in unique_findings
+            if f.observation_status == ObservationStatus.PRESENT
+        ]
+        if self.enricher is not None:
+            try:
+                self.enricher.enrich_findings(present)
+            except Exception as exc:  # enrichment must never block lifecycle
+                logger.warning("enrichment failed, continuing: %s", type(exc).__name__)
+        elif self.ml_triage is not None:
             from ml_triage import annotate_findings
             annotate_findings(unique_findings, self.ml_triage)
 

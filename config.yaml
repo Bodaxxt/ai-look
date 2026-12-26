@@ -43,6 +43,15 @@ rag:
   top_k: 5
   method: hybrid_rerank
 
+enrichment:
+  # Advisory ML + RAG on every finding path; lookup cache-only (no network)
+  # unless set to "network". LLM remains opt-in (--use-llm).
+  enabled: true
+  ml: true
+  rag: true
+  lookup: cache
+  max_findings: 500
+
 api:
   host: 127.0.0.1
   port: 8765
