@@ -17,6 +17,13 @@ Reproducible, pinned, `127.0.0.1`-only Docker Compose manifests for running Adap
 | `webgoat` (`webgoat/webgoat:v2023.8`) | `127.0.0.1:18080` | default | Guided web security training scenarios |
 | `dvwa` (`vulnerables/web-dvwa:latest`) | `127.0.0.1:18081` | default | SQLi, XSS, LFI, CMDi, auth & configuration scenarios |
 | `crapi-web` + backend services/DBs (`--profile crapi`) | `127.0.0.1:18888` | `crapi` | Optional REST/BOLA/BFLA API security stack |
+| `cmdi-fixture` (local build `./cmdi-fixture`) | `127.0.0.1:19099` | `cmdi-fixture` | Disposable non-root, read-only, `cap_drop: ALL` real-shell `printf` CMDi fixture (`/cmd` + `/safe` negative control) |
+
+Additional Phase 18–20 controls:
+- `lab/waf/crs-setup.override.conf` adds rule `990103` (`phase:1`, `REQUEST_URI`) alongside `990102` (`ARGS|REQUEST_BODY`) for path-segment canary coverage.
+- `lab/run-phase18-e2e.ps1` runs all 11 unauthenticated/authenticated + CMDi fixture assessments into `artifacts/phase18/` with fresh scan IDs.
+- `lab/phase18_setup_accounts.py` provisions synthetic accounts (credentials in gitignored `lab/.env.lab-creds`, session files in gitignored `artifacts/phase18/sessions/*.session.json`).
+- `lab/phase18_bola_tests.py` runs deterministic multi-account crAPI authorization checks.
 
 ## Usage (on a Docker-enabled host after WSL2 reboot)
 

@@ -21,8 +21,9 @@ htmlcov/
 
 # Phase 18 local lab sessions / generated scan artifacts (never commit)
 *.session.json
-artifacts/phase18/
+artifacts/
 lab/.env.*
+.pytest_tmp/
 
 # Local databases, logs, and generated scan reports
 *.db
@@ -30,4 +31,6 @@ lab/.env.*
 *.sqlite3
 *.log
 report_scan_*.json
+report_scan-*.json
+report_retest-*.json
 report_*.csv

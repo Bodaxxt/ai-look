@@ -76,9 +76,31 @@ def main() -> int:
 
     # 3) Cross-user read of A's report by B (expected: denied).
     if report_id is not None:
-        r = httpx.get(f"{BASE}/workshop/api/mechanic/mechanic_report",
-                      params={"report_id": report_id}, headers=hb, timeout=20)
-        record("B_reads_A_mechanic_report_BOLA", "B", 403, r.status_code, marker in r.text)
+        ra = httpx.get(f"{BASE}/workshop/api/mechanic/mechanic_report",
+                       params={"report_id": report_id}, headers=ha, timeout=20)
+        rb = httpx.get(f"{BASE}/workshop/api/mechanic/mechanic_report",
+                       params={"report_id": report_id}, headers=hb, timeout=20)
+        same_object = False
+        a_owner = None
+        b_owner = None
+        try:
+            ja = ra.json() if ra.status_code == 200 else {}
+            jb = rb.json() if rb.status_code == 200 else {}
+            same_object = ja.get("id") == jb.get("id") == report_id
+            a_owner = (ja.get("vehicle") or {}).get("owner")
+            b_owner = (jb.get("vehicle") or {}).get("owner")
+        except Exception:
+            pass
+        record("B_reads_A_mechanic_report_BOLA", "B", 403, rb.status_code,
+               bool(same_object and marker in rb.text and a_owner and b_owner and a_owner == b_owner))
+        results.append({
+            "test": "A_vs_B_object_identity_and_owner", "actor": "A/B",
+            "expected_status": "different owner object", "actual_status": rb.status_code,
+            "marker_found": bool(same_object and a_owner and b_owner),
+            "same_resource_id": same_object,
+            "owner_fields_equal": bool(a_owner == b_owner),
+            "verdict": "FAIL" if same_object and rb.status_code == 200 else "PASS",
+        })
         r = httpx.get(f"{BASE}/workshop/api/mechanic/mechanic_report",
                       params={"report_id": report_id}, timeout=20)
         record("anon_reads_mechanic_report", "anonymous", 401, r.status_code, marker in r.text)
@@ -87,7 +109,34 @@ def main() -> int:
     r = httpx.get(f"{BASE}/workshop/api/mechanic/receive_report",
                   params={"mechanic_code": MECHANIC_CODE, "vin": SEEDED_VIN,
                           "problem_details": marker + "-anon"}, timeout=20)
-    record("anon_creates_mechanic_report_BFLA", "anonymous", 401, r.status_code, (marker + "-anon") in r.text)
+    created_id = None
+    try:
+        created_id = (r.json() or {}).get("id")
+    except Exception:
+        pass
+    record("anon_creates_mechanic_report_BFLA", "anonymous", 401, r.status_code,
+           bool(created_id is not None and r.status_code == 200))
+    results.append({
+        "test": "anon_report_persisted_with_id", "actor": "anonymous",
+        "expected_status": "not persisted", "actual_status": r.status_code,
+        "marker_found": created_id is not None,
+        "resource_id": created_id,
+        "verdict": "FAIL" if created_id is not None and r.status_code == 200 else "PASS",
+    })
+
+    # Mutation negative control: B and anonymous must not change/delete reports.
+    for actor, headers in (("B", hb), ("anonymous", {})):
+        for method in ("PUT", "PATCH", "DELETE"):
+            mr = httpx.request(method, f"{BASE}/workshop/api/mechanic/mechanic_report",
+                               params={"report_id": report_id}, headers=headers,
+                               json={"status": "completed", "problem_details": "P18 unauthorized mutation"}
+                               if method != "DELETE" else None, timeout=20)
+            results.append({
+                "test": f"{actor}_mutation_{method}_report", "actor": actor,
+                "expected_status": 403, "actual_status": mr.status_code,
+                "marker_found": mr.status_code == 405,
+                "verdict": "PASS" if mr.status_code in (401, 403, 405) else "FAIL",
+            })
 
     # 5) Authorized community control: B may comment on A's public post.
     r = httpx.post(f"{BASE}/community/api/v2/community/posts",
