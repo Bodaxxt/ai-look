@@ -16,7 +16,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
-from adapters.shared.ai.manager import load_ai_config
+from adapters.shared.ai.manager import ModelProviderManager, load_ai_config
+from adapters.shared.ai.router import ModelRouter
 from core_engine import FindingsPipeline
 from reporting.reporter import Reporter
 
@@ -174,6 +175,29 @@ async def _run_assess(args: argparse.Namespace) -> int:
     if args.source_hints:
         hint_bundle = SourceHintBundle.from_sarif_file(args.source_hints)
     authz_specs = load_authz_specs_file(args.authz_specs) if getattr(args, "authz_specs", None) else ()
+    ai_mgr: Optional[ModelProviderManager] = None
+    ai_router: Optional[ModelRouter] = None
+    if getattr(args, "ai_config", None):
+        ai_cfg = load_ai_config(args.ai_config)
+        ai_mgr = ModelProviderManager()
+        await ai_mgr.connect()
+        for m in ai_cfg.get("models") or ():
+            if isinstance(m, dict) and m.get("model_id"):
+                from adapters.shared.ai.models import ProviderCategory, ProviderProtocol
+                await ai_mgr.register_model(
+                    model_id=str(m["model_id"]),
+                    provider_name=str(m.get("provider_name", "custom")),
+                    category=ProviderCategory(m.get("category", "OPENAI_COMPATIBLE")),
+                    protocol=ProviderProtocol(m.get("protocol", "OPENAI_CHAT")),
+                    endpoint=str(m["endpoint"]),
+                    model_identifier=str(m["model_identifier"]),
+                )
+                ok, _ = await ai_mgr.test_connection(str(m["model_id"]))
+                if ok and m.get("enabled", True):
+                    await ai_mgr.set_enabled(str(m["model_id"]), True)
+                    if m.get("default"):
+                        await ai_mgr.set_default_model(str(m["model_id"]))
+        ai_router = ModelRouter(ai_mgr)
 
     try:
         ctx = create_context(
@@ -194,6 +218,7 @@ async def _run_assess(args: argparse.Namespace) -> int:
             orch,
             approval_gate=gate,
             enable_lab_fixtures=bool(args.enable_lab_fixtures),
+            model_router=ai_router,
             max_concurrency=policy.max_concurrency,
             seed_parameter_values=seed_params,
             source_hint_bundle=hint_bundle,
@@ -226,9 +251,14 @@ async def _run_assess(args: argparse.Namespace) -> int:
             "stop_reason": summary.autonomous_run.stop_reason.value,
             "requests_used": summary.requests_used,
             "coverage_outcome": assessment.coverage_outcome.value,
+            "ai_models_used": sorted(ai_router.budget.summary().get("model_tokens", {}).keys()) if ai_router else [],
+            "ai_tokens_used": ai_router.budget.total_tokens if ai_router else 0,
+            "ai_cost_usd": ai_router.budget.total_cost_usd if ai_router else 0.0,
         }))
         return 0
     finally:
+        if ai_mgr is not None:
+            await ai_mgr.close()
         await store.close()
         await pipeline.close()
         await engine.aclose()
@@ -399,6 +429,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_assess.add_argument("--approve-tool", action="append", default=[])
     p_assess.add_argument("--source-hints", default=None, help="Optional Adapter 1 SARIF 2.1.0 hints file")
     p_assess.add_argument("--authz-specs", default=None, help="Optional DeclarativeAuthzSpec JSON file")
+    p_assess.add_argument("--ai-config", default=None, help="Optional AI providers JSON/TOML/YAML config")
     p_assess.add_argument("--max-cycles", type=int, default=4)
     p_assess.add_argument("--allow-private-ips", action="store_true")
     p_assess.add_argument("--session-file", default=None, help="Local JSON session file (identity_id/role/headers); gitignored, never logged")
