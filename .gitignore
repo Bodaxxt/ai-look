@@ -34,3 +34,9 @@ report_scan_*.json
 report_scan-*.json
 report_retest-*.json
 report_*.csv
+
+# Web platform build/runtime caches
+website/node_modules/
+website/dist/
+.npm-cache/
+.tmp/
