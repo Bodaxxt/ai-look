@@ -23,6 +23,7 @@ from reporting.reporter import Reporter
 from .approvals import ApprovalGate
 from .auth_session import IdentityProfile, SessionVault
 from .authorization_policy import ScopeAuthorizationPolicy
+from .authz_intelligence import load_authz_specs_file
 from .budget import BudgetManager
 from .context import create_context
 from .mission import MissionController, MissionStore
@@ -172,6 +173,7 @@ async def _run_assess(args: argparse.Namespace) -> int:
     hint_bundle: Optional[SourceHintBundle] = None
     if args.source_hints:
         hint_bundle = SourceHintBundle.from_sarif_file(args.source_hints)
+    authz_specs = load_authz_specs_file(args.authz_specs) if getattr(args, "authz_specs", None) else ()
 
     try:
         ctx = create_context(
@@ -196,6 +198,7 @@ async def _run_assess(args: argparse.Namespace) -> int:
             seed_parameter_values=seed_params,
             source_hint_bundle=hint_bundle,
             check_exposures=bool(args.check_exposures),
+            authz_specs=authz_specs,
         )
         summary = await runner.run(
             max_cycles=max(1, int(args.max_cycles)),
@@ -395,6 +398,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_assess.add_argument("--enable-lab-fixtures", action="store_true")
     p_assess.add_argument("--approve-tool", action="append", default=[])
     p_assess.add_argument("--source-hints", default=None, help="Optional Adapter 1 SARIF 2.1.0 hints file")
+    p_assess.add_argument("--authz-specs", default=None, help="Optional DeclarativeAuthzSpec JSON file")
     p_assess.add_argument("--max-cycles", type=int, default=4)
     p_assess.add_argument("--allow-private-ips", action="store_true")
     p_assess.add_argument("--session-file", default=None, help="Local JSON session file (identity_id/role/headers); gitignored, never logged")
