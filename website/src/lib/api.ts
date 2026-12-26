@@ -1,5 +1,9 @@
 import type {
   AIOverviewResponse,
+  AIStackStatus,
+  FindingEnrichmentResponse,
+  GeneratedReportResponse,
+  UnifiedBenchmarkResult,
   AppGraphResponse,
   AssessmentJob,
   BenchmarkDatasetResponse,
@@ -222,4 +226,40 @@ export const api = {
       artifact_files: Array<{ name: string; relative_path: string; format: string; size_bytes: number; origin: string }>;
     }>('/api/v1/reports'),
   auditEvents: (limit = 100) => request<{ events: MissionEventItem[] }>(`/api/v1/audit/events?limit=${limit}`),
+
+  findingEnrichment: (id: string) =>
+    request<FindingEnrichmentResponse>(`/api/v1/findings/${encodeURIComponent(id)}/enrichment`),
+  codeScan: (payload: { path: string; project_id: string; modes: string[]; advisory_db?: string | null }) =>
+    request<{ project_id: string; findings: FindingItem[]; coverage: Record<string, unknown> }>(
+      '/api/v1/code-scan',
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  aiStack: () => request<AIStackStatus>('/api/v1/ai/stack'),
+  knowledgeStatus: () => request<Record<string, unknown>>('/api/v1/ai/knowledge/status'),
+  knowledgeUpdate: (payload: { sources: string[]; limit_per_source: number; offline: boolean; dry_run: boolean }) =>
+    request<Record<string, unknown>>('/api/v1/ai/knowledge/update', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  knowledgeRollback: () =>
+    request<Record<string, unknown>>('/api/v1/ai/knowledge/rollback', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  generateReport: (payload: {
+    project_id: string;
+    language: 'en' | 'ar';
+    audience: 'technical' | 'executive';
+    use_llm: boolean;
+    llm_profile?: string | null;
+  }) =>
+    request<GeneratedReportResponse>('/api/v1/reports/generate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  runUnifiedBenchmark: () =>
+    request<UnifiedBenchmarkResult>('/api/v1/benchmarks/run-unified', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
 };

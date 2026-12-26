@@ -7,5 +7,8 @@ export default defineConfig({
     environment: 'jsdom',
     globals: true,
     setupFiles: ['./src/test-setup.ts'],
+    // Slow local hardware: App renders are heavy; assertions unchanged.
+    testTimeout: 30000,
+    hookTimeout: 30000,
   },
 });

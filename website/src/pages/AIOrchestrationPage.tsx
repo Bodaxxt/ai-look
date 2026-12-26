@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { BrainCircuit, Lock, Play, Plus, ShieldCheck } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
-import type { AIOverviewResponse } from '../lib/types';
+import type { AIOverviewResponse, AIStackStatus } from '../lib/types';
 import {
   ErrorBanner,
   NoticeBanner,
@@ -12,6 +12,8 @@ import {
 
 export function AIOrchestrationPage() {
   const [data, setData] = useState<AIOverviewResponse | null>(null);
+  const [stack, setStack] = useState<AIStackStatus | null>(null);
+  const [knowledgeBusy, setKnowledgeBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -26,6 +28,11 @@ export function AIOrchestrationPage() {
     try {
       const res = await api.aiOverview();
       setData(res);
+      try {
+        setStack(await api.aiStack());
+      } catch {
+        setStack(null);
+      }
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'Unable to load AI orchestration state.');
     }
@@ -152,6 +159,111 @@ export function AIOrchestrationPage() {
             </div>
           ))}
         </div>
+      </TelemetryCard>
+
+      {/* Unified AI stack: ML + RAG + knowledge + LLM profiles */}
+      <TelemetryCard className="mb-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+            Unified AI Stack — ML Triage · RAG · Knowledge · LLM
+          </h2>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={knowledgeBusy}
+              onClick={async () => {
+                setKnowledgeBusy(true);
+                try {
+                  await api.knowledgeUpdate({ sources: ['kev'], limit_per_source: 50, offline: false, dry_run: false });
+                  setNotice('Knowledge update finished; RAG index republished if validation passed.');
+                  await load();
+                } catch (e) {
+                  setError(e instanceof ApiError ? e.message : 'Knowledge update failed.');
+                } finally {
+                  setKnowledgeBusy(false);
+                }
+              }}
+              className="rounded-lg border border-[var(--border-accent)] bg-[var(--accent-cyan-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-cyan)] disabled:opacity-50"
+            >
+              {knowledgeBusy ? 'Updating…' : 'Update Knowledge (KEV)'}
+            </button>
+            <button
+              type="button"
+              disabled={knowledgeBusy}
+              onClick={async () => {
+                setKnowledgeBusy(true);
+                try {
+                  await api.knowledgeRollback();
+                  setNotice('Knowledge index rolled back to previous version.');
+                  await load();
+                } catch (e) {
+                  setError(e instanceof ApiError ? e.message : 'Rollback failed.');
+                } finally {
+                  setKnowledgeBusy(false);
+                }
+              }}
+              className="rounded-lg border border-[var(--border-strong)] px-3 py-1.5 text-xs font-semibold text-[var(--text-secondary)] disabled:opacity-50"
+            >
+              Rollback Index
+            </button>
+          </div>
+        </div>
+        {stack ? (
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-lg border border-[rgba(167,139,250,0.3)] bg-[var(--accent-violet-soft)] p-3 text-xs">
+              <div className="font-semibold text-[var(--text-primary)]">Classical ML Triage</div>
+              <div className="mt-1 text-[var(--text-secondary)]">
+                {stack.enrichment.ml_enabled ? 'Loaded' : 'Unavailable'} ·{' '}
+                {stack.enrichment.model?.version || 'no model'}
+              </div>
+              <div className="font-mono-num mt-1 text-[10px] text-[var(--text-muted)]">
+                {stack.enrichment.model?.class_labels ?? 0} classes ·{' '}
+                {stack.enrichment.model?.cwe_labels ?? 0} CWE labels · advisory only
+              </div>
+            </div>
+            <div className="rounded-lg border border-[rgba(167,139,250,0.3)] bg-[var(--accent-violet-soft)] p-3 text-xs">
+              <div className="font-semibold text-[var(--text-primary)]">Hybrid RAG</div>
+              <div className="mt-1 text-[var(--text-secondary)]">
+                {stack.enrichment.rag_enabled ? 'Enabled' : 'Disabled'} ·{' '}
+                {stack.enrichment.rag_source || 'no index'}
+              </div>
+              <div className="font-mono-num mt-1 text-[10px] text-[var(--text-muted)]">
+                lookup: {stack.enrichment.lookup_mode} · citations required
+              </div>
+            </div>
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 p-3 text-xs">
+              <div className="font-semibold text-[var(--text-primary)]">Knowledge Updater</div>
+              <div className="mt-1 text-[var(--text-secondary)]">
+                {stack.knowledge.stored_documents ?? 0} stored docs · index{' '}
+                {stack.knowledge.index?.exists ? 'published' : 'seed only'}
+              </div>
+              <div className="font-mono-num mt-1 text-[10px] text-[var(--text-muted)]">
+                last run: {stack.knowledge.last_run || 'never'}
+              </div>
+            </div>
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 p-3 text-xs">
+              <div className="font-semibold text-[var(--text-primary)]">LLM Profiles (Opt-In)</div>
+              <div className="mt-1 space-y-0.5 text-[var(--text-secondary)]">
+                {stack.llm.profiles
+                  .filter((pr) => pr.enabled)
+                  .slice(0, 4)
+                  .map((pr) => (
+                    <div key={pr.name} className="font-mono-num text-[10.5px]">
+                      {pr.name}: {pr.model}
+                      {pr.api_key_present != null ? (pr.api_key_present ? ' · key present' : ' · no key') : ''}
+                    </div>
+                  ))}
+              </div>
+              <div className="mt-1 text-[10px] text-[var(--text-muted)]">
+                Default {stack.llm.default_profile} · deterministic fallback always available
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="text-xs text-[var(--text-muted)]">
+            AI stack status unavailable (backend offline or enrichment disabled).
+          </div>
+        )}
       </TelemetryCard>
 
       {/* Specialist Roles & Provider Management */}

@@ -179,6 +179,8 @@ class AILookApplicationService:
         self._perf_registry = ModelPerformanceRegistry()
         self._ai_manager = ModelProviderManager(db_path=self.db_path)
         self._ai_connected = False
+        self._enricher = None
+        self._knowledge_updater = None
         self._ai_lock = asyncio.Lock()
 
     async def startup(self) -> None:
@@ -196,6 +198,11 @@ class AILookApplicationService:
             if not self._ai_connected:
                 await self._ai_manager.connect()
                 self._ai_connected = True
+                try:
+                    from ai_bridge import register_llm_profiles
+                    await register_llm_profiles(self._ai_manager)
+                except Exception:
+                    pass  # registration is best-effort; profiles stay listed via ai_stack
 
     async def shutdown(self) -> None:
         for task in list(self._bg_tasks.values()):
@@ -232,6 +239,135 @@ class AILookApplicationService:
                 q.put_nowait(evt)
             except asyncio.QueueFull:
                 pass
+
+    # ------------------------------------------------- Unified AI enrichment
+    def enricher(self):
+        if self._enricher is None:
+            from enrichment import EnrichmentOptions, FindingEnricher
+            self._enricher = FindingEnricher(EnrichmentOptions(
+                workspace_root=str(self.workspace_root),
+            ))
+        return self._enricher
+
+    def knowledge_updater(self):
+        if self._knowledge_updater is None:
+            from knowledge_update import KnowledgeUpdater
+            self._knowledge_updater = KnowledgeUpdater(
+                index_path=str(self.workspace_root / "data" / "rag-index.json"),
+                update_dir=str(self.workspace_root / "data" / "knowledge-updates"),
+            )
+        return self._knowledge_updater
+
+    def ai_stack_status(self) -> Dict[str, Any]:
+        from ai_bridge import llm_status
+        try:
+            enrichment = self.enricher().status()
+        except Exception as exc:
+            enrichment = {"enabled": False, "error": type(exc).__name__}
+        try:
+            knowledge = self.knowledge_updater().status()
+        except Exception as exc:
+            knowledge = {"error": type(exc).__name__}
+        return {"enrichment": enrichment, "knowledge": knowledge, "llm": llm_status()}
+
+    async def get_finding_enrichment(self, finding_id: str) -> Dict[str, Any]:
+        listing = await self.list_findings(include_artifacts=True)
+        for item in listing["confirmed_findings"] + listing["unverified_candidates"]:
+            if item.get("id") == finding_id or item.get("fingerprint") == finding_id:
+                if item.get("enrichment"):
+                    return {"finding_id": finding_id, "enrichment": item["enrichment"],
+                            "ml_class": item.get("ml_class"),
+                            "ml_confidence": item.get("ml_confidence"),
+                            "source": "persisted"}
+                enriched = await asyncio.to_thread(
+                    self.enricher().enrich_dict, dict(item))
+                return {"finding_id": finding_id,
+                        "enrichment": enriched.get("enrichment") or {},
+                        "ml_class": enriched.get("ml_class"),
+                        "ml_confidence": enriched.get("ml_confidence"),
+                        "source": "computed_on_demand"}
+        raise ServiceError(404, "FINDING_NOT_FOUND", f"Finding not found: {finding_id}")
+
+    async def generate_project_report(self, req) -> Dict[str, Any]:
+        from ai_bridge import generate_validated_report
+        db = DatabaseManager(self.db_path)
+        await db.connect()
+        try:
+            findings = [f.model_dump(mode="json")
+                        for f in await db.get_active_findings(req.project_id)]
+        finally:
+            await db.close()
+        result = await asyncio.to_thread(
+            generate_validated_report, findings,
+            language=req.language, audience=req.audience,
+            use_llm=req.use_llm, llm_profile=req.llm_profile,
+            enricher=self.enricher(),
+        )
+        self._emit_event("report_generated", {
+            "project_id": req.project_id, "llm_used": result["report"].get("llm_used"),
+            "language": req.language,
+        })
+        return result
+
+    async def run_unified_benchmark(self) -> Dict[str, Any]:
+        from unified_benchmark import run_unified_benchmark
+        return await asyncio.to_thread(run_unified_benchmark, self.enricher())
+
+    async def knowledge_status(self) -> Dict[str, Any]:
+        return await asyncio.to_thread(self.knowledge_updater().status)
+
+    async def knowledge_update(self, req) -> Dict[str, Any]:
+        result = await asyncio.to_thread(
+            self.knowledge_updater().update,
+            sources=list(req.sources), limit_per_source=req.limit_per_source,
+            offline=req.offline, dry_run=req.dry_run,
+        )
+        self._enricher = None  # reload RAG index after publish
+        self._emit_event("knowledge_updated", {"ok": result.get("ok")})
+        return result
+
+    async def knowledge_rollback(self) -> Dict[str, Any]:
+        result = await asyncio.to_thread(self.knowledge_updater().rollback)
+        self._enricher = None
+        self._emit_event("knowledge_rolled_back", {"ok": result.get("rolled_back")})
+        return result
+
+    async def run_code_scan_api(self, req) -> Dict[str, Any]:
+        from adapters.adapter1.bridge import run_code_analysis
+        target = Path(req.path)
+        if not target.is_absolute():
+            target = (self.workspace_root / target).resolve()
+        try:
+            target.relative_to(self.workspace_root)
+        except ValueError:
+            raise ServiceError(400, "PATH_OUTSIDE_WORKSPACE",
+                               "Code scan path must be inside the workspace.")
+        if not target.exists():
+            raise ServiceError(404, "CODE_PATH_NOT_FOUND", f"Path not found: {req.path}")
+        analysis = await asyncio.to_thread(
+            run_code_analysis, target, modes=tuple(req.modes),
+            advisory_db=req.advisory_db,
+        )
+        pipeline = FindingsPipeline(db_name=self.db_path, enable_ai=False,
+                                    enricher=self.enricher())
+        await pipeline.db_manager.connect()
+        try:
+            findings = await pipeline.process(
+                req.project_id, f"code-{uuid.uuid4().hex[:12]}", _utc_now(),
+                set(), analysis["findings"],
+                lifecycle_sources={m.upper() for m in req.modes},
+            )
+        finally:
+            await pipeline.close()
+        self._emit_event("code_scan_completed", {
+            "project_id": req.project_id, "findings": len(findings)})
+        return {
+            "project_id": req.project_id,
+            "coverage": analysis["coverage"],
+            "network_used": False, "target_code_executed": False,
+            "findings": [f.model_dump(mode="json") for f in findings],
+            "enrichment": self.enricher().status(),
+        }
 
     # ---------------------------------------------------------- Path & Scope utils
     def _resolve_workspace_file(self, rel_path: str, *, allowed_exts: Tuple[str, ...] = (".json",)) -> Path:
@@ -455,7 +591,7 @@ class AILookApplicationService:
         async def _worker() -> None:
             budget = BudgetManager(default_max_requests=policy.max_requests_budget)
             engine = RequestEngine(policy, config=RequestConfig(allow_private_ips=allow_private))
-            pipeline = FindingsPipeline(db_name=self.db_path, enable_ai=False)
+            pipeline = FindingsPipeline(db_name=self.db_path, enable_ai=False, enricher=self.enricher())
             lstore = AssessmentLedgerStore(self.db_path)
             reporter = Reporter()
             try:
@@ -471,6 +607,14 @@ class AILookApplicationService:
                 orch = AssessmentOrchestrator(ctx, pipeline, reporter, ledger_store=lstore)
                 for pname in req.seed_params:
                     orch.asset_inventory.register_parameter(req.target_url, pname, method="GET")
+                if getattr(req, "code_path", None):
+                    from adapters.adapter1.bridge import ingest_into_orchestrator
+                    code_target = Path(req.code_path)
+                    if not code_target.is_absolute():
+                        code_target = (self.workspace_root / code_target).resolve()
+                    code_target.relative_to(self.workspace_root)
+                    ingest_into_orchestrator(
+                        orch, code_target, advisory_db=req.advisory_db)
                 runner = Adapter2PipelineRunner(
                     orch,
                     approval_gate=ApprovalGate(),
@@ -492,6 +636,8 @@ class AILookApplicationService:
                     "requests_used": summary.requests_used,
                     "stop_reason": summary.autonomous_run.stop_reason.value,
                     "coverage_outcome": a.coverage_outcome.value,
+                    "enrichment": a.enrichment_summary,
+                    "discovery": a.discovery_summary,
                 }
             except Exception as exc:
                 job["status"] = "FAILED"
@@ -527,7 +673,7 @@ class AILookApplicationService:
         scan_id = f"mscan-{secrets.token_hex(4)}"
         budget = BudgetManager(default_max_requests=min(policy.max_requests_budget, req.max_request_budget))
         engine = RequestEngine(policy, config=RequestConfig(allow_private_ips=allow_private))
-        pipeline = FindingsPipeline(db_name=self.db_path, enable_ai=False)
+        pipeline = FindingsPipeline(db_name=self.db_path, enable_ai=False, enricher=self.enricher())
         lstore = AssessmentLedgerStore(self.db_path)
         mstore = MissionStore(self.db_path)
         try:
@@ -706,7 +852,7 @@ class AILookApplicationService:
         async def _runner() -> None:
             budget = BudgetManager(default_max_requests=min(policy.max_requests_budget, mission.max_request_budget))
             engine = RequestEngine(policy, config=RequestConfig(allow_private_ips=allow_private))
-            pipeline = FindingsPipeline(db_name=self.db_path, enable_ai=False)
+            pipeline = FindingsPipeline(db_name=self.db_path, enable_ai=False, enricher=self.enricher())
             lstore = AssessmentLedgerStore(self.db_path)
             ms = MissionStore(self.db_path)
             gate = ApprovalGate()
@@ -784,7 +930,7 @@ class AILookApplicationService:
             policy = self._build_scope_policy(req.scope)[0] if req.scope else ScopeAuthorizationPolicy(allowed_hosts=("127.0.0.1", "localhost"), allowed_schemes=("http", "https"))
             budget = BudgetManager(default_max_requests=mission.max_request_budget)
             engine = RequestEngine(policy, config=RequestConfig(allow_private_ips=True))
-            pipeline = FindingsPipeline(db_name=self.db_path, enable_ai=False)
+            pipeline = FindingsPipeline(db_name=self.db_path, enable_ai=False, enricher=self.enricher())
             lstore = AssessmentLedgerStore(self.db_path)
             try:
                 ctx = create_context(
@@ -1040,7 +1186,7 @@ class AILookApplicationService:
         scan_id = f"retest-{uuid.uuid4().hex[:8]}"
         budget = BudgetManager(default_max_requests=policy.max_requests_budget)
         engine = RequestEngine(policy, config=RequestConfig(allow_private_ips=allow_private))
-        pipeline = FindingsPipeline(db_name=self.db_path, enable_ai=False)
+        pipeline = FindingsPipeline(db_name=self.db_path, enable_ai=False, enricher=self.enricher())
         try:
             runners = build_default_retest_runners(
                 engine,
@@ -1201,6 +1347,7 @@ class AILookApplicationService:
                 for s in readiness
             ],
             "specialist_roles": _specialist_role_specs(),
+            "ai_stack": self.ai_stack_status(),
         }
 
     async def register_provider(self, req: RegisterProviderRequest) -> Dict[str, Any]:
@@ -1415,8 +1562,8 @@ class AILookApplicationService:
 
     async def export_project_report(self, project_id: str, fmt: str) -> Tuple[str, str, str]:
         clean_fmt = fmt.lower().strip()
-        if clean_fmt not in ("json", "csv", "sarif"):
-            raise ServiceError(400, "UNSUPPORTED_FORMAT", "Supported formats: json, csv, sarif.")
+        if clean_fmt not in ("json", "csv", "sarif", "html"):
+            raise ServiceError(400, "UNSUPPORTED_FORMAT", "Supported formats: json, csv, sarif, html.")
         db = DatabaseManager(self.db_path)
         await db.connect()
         try:
@@ -1435,6 +1582,10 @@ class AILookApplicationService:
             if clean_fmt == "csv":
                 reporter.export_csv(findings, str(tmp_file))
                 return tmp_file.read_text(encoding="utf-8"), "text/csv; charset=utf-8", f"{project_id}.report.csv"
+            if clean_fmt == "html":
+                reporter.export_html(findings, str(tmp_file),
+                                     title=f"AI Look Report — {project_id}")
+                return tmp_file.read_text(encoding="utf-8"), "text/html; charset=utf-8", f"{project_id}.report.html"
             reporter.export_sarif(findings, str(tmp_file))
             return tmp_file.read_text(encoding="utf-8"), "application/sarif+json", f"{project_id}.sarif.json"
         finally:

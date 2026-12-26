@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { FlaskConical, Play } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
-import type { BenchmarkDatasetResponse, BenchmarkRunResult } from '../lib/types';
+import type { BenchmarkDatasetResponse, BenchmarkRunResult, UnifiedBenchmarkResult } from '../lib/types';
 import {
   ErrorBanner,
   NoticeBanner,
@@ -18,6 +18,8 @@ export function BenchmarkCenterPage() {
   const [trials, setTrials] = useState(3);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unified, setUnified] = useState<UnifiedBenchmarkResult | null>(null);
+  const [unifiedBusy, setUnifiedBusy] = useState(false);
 
   useEffect(() => {
     api
@@ -230,6 +232,58 @@ export function BenchmarkCenterPage() {
             </tbody>
           </table>
         </div>
+      </TelemetryCard>
+      <TelemetryCard className="mt-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+            Unified Enrichment Benchmark (Lab Fixtures)
+          </h2>
+          <button
+            type="button"
+            disabled={unifiedBusy}
+            onClick={async () => {
+              setUnifiedBusy(true);
+              setError(null);
+              try {
+                setUnified(await api.runUnifiedBenchmark());
+              } catch (e) {
+                setError(e instanceof ApiError ? e.message : 'Unified benchmark failed.');
+              } finally {
+                setUnifiedBusy(false);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[rgba(167,139,250,0.4)] bg-[var(--accent-violet-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-violet)] disabled:opacity-50"
+          >
+            <Play className="h-3.5 w-3.5" />
+            {unifiedBusy ? 'Running…' : 'Run Deterministic vs +ML vs +ML/RAG vs +LLM(mock)'}
+          </button>
+        </div>
+        {unified ? (
+          <div className="space-y-2 text-xs">
+            {Object.entries(unified.modes).map(([mode, values]) => (
+              <div key={mode} className="flex flex-wrap gap-x-4 gap-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-2.5">
+                <span className="font-mono-num font-semibold text-[var(--text-primary)]">{mode}</span>
+                {Object.entries(values).map(([k, v]) => (
+                  <span key={k} className="font-mono-num text-[var(--text-secondary)]">
+                    {k}={String(v)}
+                  </span>
+                ))}
+              </div>
+            ))}
+            <div className="font-mono-num text-[var(--text-secondary)]">
+              agents: {JSON.stringify(unified.agents)}
+            </div>
+            {unified.limits.map((limit) => (
+              <div key={limit} className="text-[var(--text-muted)]">• {limit}</div>
+            ))}
+          </div>
+        ) : (
+          <div className="text-xs text-[var(--text-muted)]">
+            Compares deterministic-only, +ML, +ML/RAG and +LLM (deterministic mock, no live call), plus
+            rules vs single-agent vs multi-agent proposals under one shared budget. Small fixture set —
+            advisory plumbing evidence, not a scanner detection claim.
+          </div>
+        )}
       </TelemetryCard>
     </div>
   );

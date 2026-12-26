@@ -11,6 +11,9 @@ from fastapi.staticfiles import StaticFiles
 
 from .schemas import (
     AddMissionTaskRequest,
+    CodeScanRequest,
+    GenerateReportRequest,
+    KnowledgeUpdateRequest,
     ApproveTaskRequest,
     CreateMissionRequest,
     IngestHarRequest,
@@ -188,6 +191,20 @@ def create_app(
         except ServiceError as err:
             _raise_http(err)
 
+    @app.get("/api/v1/findings/{finding_id}/enrichment")
+    async def finding_enrichment(finding_id: str):
+        try:
+            return await service.get_finding_enrichment(finding_id)
+        except ServiceError as err:
+            _raise_http(err)
+
+    @app.post("/api/v1/code-scan")
+    async def code_scan(req: CodeScanRequest):
+        try:
+            return await service.run_code_scan_api(req)
+        except ServiceError as err:
+            _raise_http(err)
+
     @app.post("/api/v1/findings/retest")
     async def retest_findings(req: RetestRequest):
         try:
@@ -230,10 +247,30 @@ def create_app(
         except ServiceError as err:
             _raise_http(err)
 
+    @app.get("/api/v1/ai/stack")
+    async def ai_stack():
+        return service.ai_stack_status()
+
+    @app.get("/api/v1/ai/knowledge/status")
+    async def knowledge_status():
+        return await service.knowledge_status()
+
+    @app.post("/api/v1/ai/knowledge/update")
+    async def knowledge_update(req: KnowledgeUpdateRequest):
+        return await service.knowledge_update(req)
+
+    @app.post("/api/v1/ai/knowledge/rollback")
+    async def knowledge_rollback():
+        return await service.knowledge_rollback()
+
     # -------------------------------------------------------------- Benchmarks
     @app.get("/api/v1/benchmarks/dataset")
     async def benchmark_dataset():
         return service.get_benchmark_dataset()
+
+    @app.post("/api/v1/benchmarks/run-unified")
+    async def run_unified_benchmark():
+        return await service.run_unified_benchmark()
 
     @app.post("/api/v1/benchmarks/run-reference")
     async def run_benchmark(req: RunBenchmarkRequest):
@@ -243,6 +280,13 @@ def create_app(
     @app.get("/api/v1/reports")
     async def list_reports():
         return await service.list_reports()
+
+    @app.post("/api/v1/reports/generate")
+    async def generate_report(req: GenerateReportRequest):
+        try:
+            return await service.generate_project_report(req)
+        except ServiceError as err:
+            _raise_http(err)
 
     @app.get("/api/v1/reports/export/{project_id}")
     async def export_report(project_id: str, format: str = Query(default="json")):

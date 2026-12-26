@@ -86,6 +86,8 @@ class RunAssessmentRequest(_StrictModel):
     enable_lab_fixtures: bool = False
     max_cycles: int = Field(default=4, ge=1, le=16)
     seed_params: Dict[str, str] = Field(default_factory=dict)
+    code_path: Optional[str] = Field(default=None, max_length=500)
+    advisory_db: Optional[str] = Field(default=None, max_length=500)
 
 
 class IngestHarRequest(_StrictModel):
@@ -130,3 +132,25 @@ class RetestRequest(_StrictModel):
     scope: ScopePolicyInput
     enable_lab_fixtures: bool = False
     seed_params: Dict[str, str] = Field(default_factory=dict)
+
+
+class GenerateReportRequest(_StrictModel):
+    project_id: str = Field(min_length=1, max_length=80)
+    language: Literal["en", "ar"] = "en"
+    audience: Literal["technical", "executive"] = "technical"
+    use_llm: bool = False
+    llm_profile: Optional[str] = Field(default=None, max_length=60)
+
+
+class KnowledgeUpdateRequest(_StrictModel):
+    sources: List[str] = Field(default_factory=lambda: ["kev"])
+    limit_per_source: int = Field(default=50, ge=1, le=500)
+    offline: bool = False
+    dry_run: bool = False
+
+
+class CodeScanRequest(_StrictModel):
+    path: str = Field(min_length=1, max_length=500)
+    project_id: str = Field(default="ai-look-code", max_length=80)
+    modes: List[Literal["sast", "sca"]] = Field(default_factory=lambda: ["sast", "sca"])
+    advisory_db: Optional[str] = Field(default=None, max_length=500)

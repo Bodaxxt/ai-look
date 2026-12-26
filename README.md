@@ -95,7 +95,7 @@ For a multi-adapter scan, create one `BudgetManager` and inject the same instanc
 | Exploration & Hypothesis Ledger | Phase 7 `ExplorationLedger` (`GOAL`, `INTENT`, `HYPOTHESIS`, `OBSERVATION`, `EVIDENCE`, `CANDIDATE`, `FINDING_REF`), 128-bit `claim_token` CAS fencing, anti-loop close/reopen rules, deterministic proof gates, `UntrustedDataEnvelope`, and `aiosqlite` `AssessmentLedgerStore` with SHA-256 integrity checks. |
 | Command Injection | First-class Phase 16 `COMMAND_INJECTION` (`CWE-78`) chain (`cmd.py`, `cmd_verification.py`, `assess_cmdi`) hard-gated to loopback + `allow_lab_cmdi=True` + `LAB_FIXTURE` scope, using split-nonce `printf` canaries across 2 interleaved rounds (6 bounded exchanges). |
 | SSRF, LFI, Path Traversal | Loopback-only, fixture-gated deterministic verifiers (`lab.ssrf`, `lab.lfi`, `lab.path_traversal`) using owned callback listeners and disposable sentinel files; OS paths and metadata endpoints blocked. |
-| Autonomous Pipeline & Retest | Phase 17–19 `Adapter2PipelineRunner` registers **25** governed tools in `ToolRegistry` (including `OPERATOR_REQUIRED` `external.nuclei.observe`) wired through `AutonomousPlanner`, `WorkerCoordinator`, `AssessmentOrchestrator`, `--session-file` / `--session-identity` / `--authz-specs` / `--ai-config`, and `build_default_retest_runners()` (26 finding types incl. BOLA/BFLA/BROKEN_AUTH) via `main.py assess` and `main.py retest`. |
+| Autonomous Pipeline & Retest | Phase 17–19 `Adapter2PipelineRunner` registers the governed tools (including Adapter-1 `code.sast`/`code.sca`, `OPERATOR_REQUIRED`) in `ToolRegistry` (including `OPERATOR_REQUIRED` `external.nuclei.observe`) wired through `AutonomousPlanner`, `WorkerCoordinator`, `AssessmentOrchestrator`, `--session-file` / `--session-identity` / `--authz-specs` / `--ai-config`, and `build_default_retest_runners()` (26 finding types incl. BOLA/BFLA/BROKEN_AUTH) via `main.py assess` and `main.py retest`. |
 | Mission Controller (Phase 21) | `MissionController` / `MissionStore` (SQLite WAL, `PRAGMA foreign_keys=ON`): explicit state transitions, DAG `MissionTask`s with DFS cycle detection & SHA-256 idempotency, 128-bit CAS fencing tokens, checkpoints, scope-drift guard, crash recovery, and `MissionDashboardReadModel` UI contract. |
 | Browser & App Intelligence (Phase 22) | Strictly passive `GovernedTrafficRecorder` (HAR + Playwright events, pre-persistence secret redaction), SQLite `ApplicationStateGraph` (`{id}` API template normalization, visibility classification), and `DiscoveryIntelligenceAnalyzer`. |
 | Multi-Identity Authz (Phase 23) | `DeclarativeAuthzSpec` (`extra="forbid"`) + `AuthzIntelligenceVerifier` (2-round object/owner proof, anti-status-only & SPA fallback guards) wired into `authz.matrix`, `retest.py`, and CLI `--authz-specs`. |
@@ -335,6 +335,31 @@ python main.py mission status --mission-id m-001 --db-path data/lifecycle.db
 
 See [`docs/adapter2-final-handover-report.md`](docs/adapter2-final-handover-report.md) for the complete architecture, capability matrix, and Level 3 benchmark summary, and [`lab/README.md`](lab/README.md) for the isolated Docker Compose lab manifests.
 
+## Deep integration (unified enrichment)
+
+Every PRESENT finding — DAST (`assess`/`mission`/`retest`/authz/HAR/Nuclei),
+Adapter-1 SAST/SCA, and API code-scan — passes once through
+`FindingsPipeline.process` into unified advisory enrichment
+(`enrichment.py`): classical-ML triage (class/CWE top-k, bounded priority
+adjustment), authoritative lookup (cache-only by default; `--enrich-network`
+for live, `--no-enrich` to disable), and ML-guided hybrid RAG citations with
+prompt-injection flags. Deterministic verification remains the only authority
+for status/severity/CWE/CVSS; ML/LLM/agents never confirm, delete, or promote
+candidates. The bounded crawler feeds Hamza's asset graph/ledger, Adapter-1
+SAST/SCA run as governed `code.sast`/`code.sca` tools, the planner receives
+sanitized ML/RAG context (propose-only; policy gate decides), and the real
+Groq Qwen profile registers into the model router (opt-in, validator +
+citation allowlist + deterministic fallback). Dashboard/API expose ML/RAG/
+lookup, AI-stack and knowledge status, validated Arabic/English report
+generation, HTML export, and a unified lab-fixture benchmark. See
+[`docs/deep-integration.md`](docs/deep-integration.md) for the data flow,
+real-vs-mock matrix, limitations, and a Jira-ready summary.
+
+```powershell
+.venv\Scripts\python.exe main.py enrichment-status
+.venv\Scripts\python.exe main.py unified-benchmark
+```
+
 ## Testing
 
 Run the complete test suite from the repository root (`pytest.ini` sets `testpaths = tests` so `_legacy/` is excluded from collection):
@@ -357,7 +382,7 @@ python -m pytest tests/test_phase6_xss_verification.py -v
 
 The browser tests use only controlled loopback fixtures. They require the pinned Playwright package and installed Chromium runtime. On Linux containers without user-namespace support, Chromium's default `chromium_sandbox=True` fails to launch and Phase 6 reports `outcome="BLOCKED"` with `failure_category="browser_unavailable"` (distinct from `verification_blocked` and `not_verified`).
 
-The suite covers Core lifecycle behavior, adapter contracts, scope enforcement, request safety and TLS, budget accounting, detector behavior, Phase 5 safe SQLi verification, Phase 6 isolated Chromium reflected-XSS verification, Phases 7-25 asset intelligence, model routing, planner/workers, authz, extended verifiers, retest, SARIF, labs, mission control, browser intelligence, multi-identity authorization, multi-model orchestration and competitive benchmarks, the FastAPI web-platform API, and the AI layer (hardening, crawler/CLI, SAST/SCA, Classical ML triage, hybrid RAG, knowledge updates, LLM providers and ML->RAG pipeline) — **452 tests total**. On Windows with the pinned Chromium runtime, the merged integration suite completed with `452 passed` (1 deprecation warning from FastAPI/OpenTelemetry). `compileall` passed. Frontend: `npm test` 4 passed and `npm run build` succeeded (chunk-size warning only).
+The suite covers Core lifecycle behavior, adapter contracts, scope enforcement, request safety and TLS, budget accounting, detector behavior, Phase 5 safe SQLi verification, Phase 6 isolated Chromium reflected-XSS verification, Phases 7-25 asset intelligence, model routing, planner/workers, authz, extended verifiers, retest, SARIF, labs, mission control, browser intelligence, multi-identity authorization, multi-model orchestration and competitive benchmarks, the FastAPI web-platform API, and the AI layer (hardening, crawler/CLI, SAST/SCA, Classical ML triage, hybrid RAG, knowledge updates, LLM providers and ML->RAG pipeline) — **464 tests total**. On Windows with the pinned Chromium runtime, the deep-integration suite completed with `463 passed, 1 failed` in one full run (1 deprecation warning from FastAPI/OpenTelemetry); the single failure (`test_autonomous_offline_assessment_end_to_end`, XSS assertion under load) passed on standalone rerun. `compileall` passed. Frontend: `npm test` 7 passed and `npm run build` succeeded (chunk-size warning only). `npm audit` reports 5 vulnerabilities (1 moderate, 2 high, 2 critical) in frontend dev dependencies; available fixes require breaking upgrades (jsdom 29 / vitest 5), so they are documented here rather than force-applied.
 
 ## Security and safety design
 

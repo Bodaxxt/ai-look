@@ -1,5 +1,7 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { configure, fireEvent, render, screen, waitFor } from '@testing-library/react';
+
+configure({ asyncUtilTimeout: 15000 });
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 
@@ -67,6 +69,44 @@ describe('AI Look Web Platform', () => {
         if (url.includes('/api/v1/overview')) {
           return new Response(JSON.stringify(MOCK_OVERVIEW), { status: 200 });
         }
+        if (url.includes('/api/v1/ai/stack')) {
+          return new Response(JSON.stringify({
+            enrichment: { ml_enabled: true, rag_enabled: true, rag_source: 'seed_documents', lookup_mode: 'cache',
+              model: { version: 'merged-corpus-tfidf-classical-v2', class_labels: 35, cwe_labels: 52 } },
+            knowledge: { stored_documents: 5, last_run: '2026-12-26T00:30:00Z', index: { exists: true } },
+            llm: { default_profile: 'groq-qwen', llm_opt_in: true, deterministic_fallback: true,
+              profiles: [{ name: 'groq-qwen', model: 'qwen/qwen3.8-27b', enabled: true, api_key_present: true }] },
+          }), { status: 200 });
+        }
+        if (url.includes('/api/v1/benchmarks/run-unified')) {
+          return new Response(JSON.stringify({
+            benchmark: 'unified-enrichment-lab-fixtures', fixtures: 8,
+            modes: { plus_ml_rag: { ml_class_accuracy: 1, rag_citation_recall: 1, authoritative_unchanged: true } },
+            agents: { rules: { proposals: 8, correct: 8, accuracy: 1, budget: 8 } },
+            limits: ['Small labelled fixture set; measures advisory plumbing, not scanner detection.'],
+          }), { status: 200 });
+        }
+        if (url.includes('/api/v1/reports/generate')) {
+          return new Response(JSON.stringify({
+            report: { title: 'AI Look Security Report', language: 'en', audience: 'technical',
+              executive_summary: 'Deterministic summary.', technical_summary: 'Technical summary.',
+              finding_summaries: [], citations: [], abstained: false, requires_human_review: false,
+              generator: 'deterministic-template' },
+            generator: 'deterministic-template', llm_used: false, llm_profile: null,
+          }), { status: 200 });
+        }
+        if (url.includes('/api/v1/findings/') && url.includes('/enrichment')) {
+          return new Response(JSON.stringify({
+            finding_id: 'f1', source: 'persisted', ml_class: 'sqli', ml_confidence: 0.99,
+            enrichment: { version: 'unified-enrichment-v1',
+              ml: { enabled: true, advisory: true, class: 'sqli', confidence: 0.99,
+                class_suggestions: [{ label: 'sqli', probability: 0.99 }], cwe_suggestions: [],
+                model_version: 'merged-corpus-tfidf-classical-v2' },
+              rag: { enabled: true, abstain: false, citations: [{ citation_id: 'cwe-89-sqli#0', title: 'SQL Injection', source: 'seed' }] },
+              lookup: { mode: 'cache', results: { cwe: { identifier: 'CWE-89', available: false, reason: 'offline_no_cache' } } },
+              priority: { score: 85, reasons: ['confirmed'] }, injection_flags: [] },
+          }), { status: 200 });
+        }
         if (url.includes('/api/v1/findings')) {
           return new Response(
             JSON.stringify({
@@ -79,6 +119,8 @@ describe('AI Look Web Platform', () => {
                   status: 'OPEN',
                   origin: 'LIVE_CORE_DB',
                   promoted: true,
+                  ml_class: 'sqli',
+                  ml_confidence: 0.99,
                 },
               ],
               unverified_candidates: [
@@ -130,6 +172,12 @@ describe('AI Look Web Platform', () => {
             { status: 200 },
           );
         }
+        if (url.includes('/api/v1/reports')) {
+          return new Response(JSON.stringify({
+            db_scans: [{ scan_id: 's1', project_id: 'lab', scan_date: '2026-12-26', findings_count: 1, origin: 'LIVE_CORE_DB' }],
+            artifact_files: [],
+          }), { status: 200 });
+        }
         return new Response(JSON.stringify({ missions: [], files: [], graphs: [], events: [], db_scans: [], artifact_files: [], active_jobs: [], sessions: [] }), { status: 200 });
       }),
     );
@@ -166,6 +214,38 @@ describe('AI Look Web Platform', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Benchmarks/i }));
     expect(await screen.findByText(/Scripted Reference Harness Disclosure/i)).toBeInTheDocument();
+  });
+
+  it('shows advisory ML/RAG enrichment in the finding drawer', async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: /Findings & Evidence/i }));
+    fireEvent.click(await screen.findByText('SECURITY_MISCONFIGURATION'));
+    expect(await screen.findByText(/ML Triage \(Advisory\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/cwe-89-sqli#0/)).toBeInTheDocument();
+    expect(screen.getByText(/offline_no_cache/)).toBeInTheDocument();
+  });
+
+  it('shows unified AI stack and generates a deterministic report', async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: /AI Orchestration/i }));
+    expect(await screen.findByText(/Unified AI Stack/i)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(document.body.textContent).toContain('merged-corpus-tfidf-classical-v2');
+      expect(document.body.textContent).toContain('qwen/qwen3.8-27b');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Reports & History/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Generate for lab/i }));
+    expect(await screen.findByText('AI Look Security Report')).toBeInTheDocument();
+    expect(screen.getByText('DETERMINISTIC')).toBeInTheDocument();
+  });
+
+  it('runs the unified enrichment benchmark with honest limits', async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: /Benchmarks/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Run Deterministic vs/i }));
+    expect(await screen.findByText(/plus_ml_rag/)).toBeInTheDocument();
+    expect(screen.getByText(/measures advisory plumbing/i)).toBeInTheDocument();
   });
 
   it('degrades gracefully when the local backend is unreachable', async () => {

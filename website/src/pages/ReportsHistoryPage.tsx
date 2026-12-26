@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Download, FileSpreadsheet, History } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
-import type { MissionEventItem } from '../lib/types';
+import type { GeneratedReportResponse, MissionEventItem } from '../lib/types';
 import {
   EmptyState,
   ErrorBanner,
@@ -20,6 +20,11 @@ export function ReportsHistoryPage({ refreshTick }: { refreshTick: number }) {
   >([]);
   const [events, setEvents] = useState<MissionEventItem[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [language, setLanguage] = useState<'en' | 'ar'>('en');
+  const [audience, setAudience] = useState<'technical' | 'executive'>('technical');
+  const [useLlm, setUseLlm] = useState(false);
+  const [generated, setGenerated] = useState<GeneratedReportResponse | null>(null);
+  const [generating, setGenerating] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -58,7 +63,7 @@ export function ReportsHistoryPage({ refreshTick }: { refreshTick: number }) {
               {uniqueProjects.map((pid) => (
                 <div key={pid} className="flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2.5 py-1.5 text-xs">
                   <span className="font-mono-num text-[var(--text-primary)]">{pid}:</span>
-                  {(['json', 'csv', 'sarif'] as const).map((fmt) => (
+                  {(['json', 'csv', 'sarif', 'html'] as const).map((fmt) => (
                     <a
                       key={fmt}
                       href={`/api/v1/reports/export/${encodeURIComponent(pid)}?format=${fmt}`}
@@ -133,6 +138,79 @@ export function ReportsHistoryPage({ refreshTick }: { refreshTick: number }) {
           )}
         </TelemetryCard>
       </div>
+
+      <TelemetryCard className="mt-4">
+        <h2 className="font-display mb-3 text-sm font-semibold text-[var(--text-primary)]">
+          Generate Validated Report (ML → RAG → Lookup → Report)
+        </h2>
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
+          <select value={language} onChange={(e) => setLanguage(e.target.value as 'en' | 'ar')}
+            className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[var(--text-primary)]">
+            <option value="en">English</option>
+            <option value="ar">العربية</option>
+          </select>
+          <select value={audience} onChange={(e) => setAudience(e.target.value as 'technical' | 'executive')}
+            className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[var(--text-primary)]">
+            <option value="technical">Technical</option>
+            <option value="executive">Executive</option>
+          </select>
+          <label className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+            <input type="checkbox" checked={useLlm} onChange={(e) => setUseLlm(e.target.checked)} />
+            Use LLM (Groq Qwen, opt-in; deterministic fallback)
+          </label>
+          {uniqueProjects.map((pid) => (
+            <button key={pid} type="button" disabled={generating === pid}
+              onClick={async () => {
+                setGenerating(pid);
+                setError(null);
+                try {
+                  setGenerated(await api.generateReport({
+                    project_id: pid, language, audience, use_llm: useLlm,
+                    llm_profile: useLlm ? 'groq-qwen' : null,
+                  }));
+                } catch (e) {
+                  setError(e instanceof ApiError ? e.message : 'Report generation failed.');
+                } finally {
+                  setGenerating(null);
+                }
+              }}
+              className="rounded-lg border border-[rgba(167,139,250,0.4)] bg-[var(--accent-violet-soft)] px-3 py-1.5 font-semibold text-[var(--accent-violet)] disabled:opacity-50">
+              {generating === pid ? 'Generating…' : `Generate for ${pid}`}
+            </button>
+          ))}
+          {!uniqueProjects.length ? (
+            <span className="text-[var(--text-muted)]">No live projects yet — run a scan or code-scan first.</span>
+          ) : null}
+        </div>
+        {generated ? (
+          <div className="space-y-2 text-xs" dir={generated.report.language === 'ar' ? 'rtl' : 'ltr'}>
+            <div className="flex flex-wrap gap-2">
+              <StatusPill label={generated.llm_used ? `LLM ${generated.llm_profile || ''}` : 'DETERMINISTIC'} tone="violet" />
+              {generated.report.abstained ? <StatusPill label="ABSTAINED" tone="amber" /> : null}
+              {generated.report.requires_human_review ? <StatusPill label="HUMAN REVIEW" tone="amber" /> : null}
+            </div>
+            <h3 className="font-display text-sm font-semibold text-[var(--text-primary)]">{generated.report.title}</h3>
+            <p className="text-[var(--text-secondary)]">{generated.report.executive_summary}</p>
+            <p className="text-[var(--text-secondary)]">{generated.report.technical_summary}</p>
+            {generated.report.finding_summaries.map((f) => (
+              <div key={f.finding_id} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-3">
+                <div className="font-medium text-[var(--text-primary)]">{f.title} · {f.status} · {f.severity}{f.cwe_id ? ` · ${f.cwe_id}` : ''}</div>
+                <p className="mt-1 text-[var(--text-secondary)]">{f.explanation}</p>
+                {f.citations.length ? (
+                  <div className="font-mono-num mt-1 text-[10px] text-[var(--accent-violet)]">
+                    citations: {f.citations.join(', ')}
+                  </div>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="text-xs text-[var(--text-muted)]">
+            Deterministic Arabic/English reports are always available; LLM output must pass the structured
+            validator and citation allowlist or it falls back automatically.
+          </div>
+        )}
+      </TelemetryCard>
 
       <TelemetryCard className="mt-4">
         <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
