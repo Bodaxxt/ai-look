@@ -25,11 +25,13 @@ from .auth_session import IdentityProfile, SessionVault
 from .authorization_policy import ScopeAuthorizationPolicy
 from .budget import BudgetManager
 from .context import create_context
+from .mission import MissionController, MissionStore
+from .mission_view import build_mission_dashboard_snapshot
 from .orchestrator import AssessmentOrchestrator
-from .pipeline_runner import Adapter2PipelineRunner
+from .pipeline_runner import Adapter2PipelineRunner, build_default_tool_registry
 from .request import RequestConfig, RequestEngine
 from .retest import RetestEngine, build_default_retest_runners
-from .session import AssessmentLedgerStore
+from .session import AssessmentLedgerStore, AssessmentSession
 from .source_hints import SourceHintBundle
 
 
@@ -289,6 +291,91 @@ async def _run_retest(args: argparse.Namespace) -> int:
         await engine.aclose()
 
 
+async def _run_mission(args: argparse.Namespace) -> int:
+    mstore = MissionStore(args.db_path)
+    try:
+        if args.mission_action == "status":
+            await mstore.connect()
+            mission = await mstore.load_mission(args.mission_id)
+            if mission is None:
+                print(f"[DENY] Mission not found: {args.mission_id}", file=sys.stderr)
+                return 2
+            tasks = list((await mstore.load_tasks(args.mission_id)).values())
+            events = await mstore.list_events(args.mission_id)
+            snap = build_mission_dashboard_snapshot(mission=mission, tasks=tasks, events=events)
+            print(json.dumps(snap.to_dict()))
+            return 0
+
+        try:
+            policy = load_scope_policy_file(args.scope_file)
+        except Exception as exc:
+            print(f"[DENY] Invalid or missing scope file: {exc}", file=sys.stderr)
+            return 2
+        if not policy.is_authorized(args.target, "GET"):
+            print(f"[DENY] Target is not authorized by scope policy: {args.target}", file=sys.stderr)
+            return 2
+
+        scan_id = args.scan_id or f"mission-scan-{uuid.uuid4().hex[:8]}"
+        mission_id = args.mission_id or f"mission-{uuid.uuid4().hex[:8]}"
+        budget = BudgetManager(default_max_requests=policy.max_requests_budget)
+        engine = RequestEngine(policy, config=RequestConfig(allow_private_ips=bool(args.allow_private_ips)))
+        pipeline = FindingsPipeline(db_name=args.db_path, enable_ai=False)
+        lstore = AssessmentLedgerStore(args.db_path)
+        gate = ApprovalGate()
+        for tool_id in args.approve_tool or []:
+            gate.grant(scan_id, tool_id, ())
+        try:
+            ctx = create_context(
+                project_id=args.project_id, scan_id=scan_id, scan_date=_utc_now(),
+                target_url=args.target, scope=policy, request_engine=engine, budget_manager=budget,
+            )
+            orch = AssessmentOrchestrator(ctx, pipeline, Reporter(), ledger_store=lstore)
+            reg = build_default_tool_registry(orch, approval_gate=gate, enable_lab_fixtures=bool(args.enable_lab_fixtures))
+            if args.mission_action == "resume":
+                ctrl, recovered = await MissionController.load_and_recover(
+                    mission_id=mission_id, store=mstore, session=orch.session,
+                    tool_registry=reg, scope_engine=policy, budget_manager=budget,
+                    ledger_store=lstore, max_concurrency=policy.max_concurrency,
+                )
+            else:
+                ctrl = await MissionController.create(
+                    mission_id=mission_id, objective=args.objective or f"Assess {args.target}",
+                    store=mstore, session=orch.session, tool_registry=reg,
+                    scope_engine=policy, budget_manager=budget, ledger_store=lstore,
+                    max_request_budget=policy.max_requests_budget, max_concurrency=policy.max_concurrency,
+                )
+                ep_ids = (orch.session.target_endpoint_asset_id,) if orch.session.target_endpoint_asset_id else ()
+                t_disc, _ = await ctrl.add_task(
+                    title="Discover target surface", capability="surface.discover",
+                    asset_ids=ep_ids, tool_input={"url": args.target}, priority=90,
+                )
+                await ctrl.add_task(
+                    title="Inspect defensive headers", capability="headers.assess",
+                    asset_ids=ep_ids, tool_input={"url": args.target}, depends_on=(t_disc.task_id,), priority=70,
+                )
+                recovered = 0
+            summary = await ctrl.run(max_cycles=max(1, int(args.max_cycles)))
+            await orch.finalize(args.output_json)
+            print(json.dumps({
+                "mission_id": summary.mission.mission_id,
+                "status": summary.mission.status.value,
+                "tasks_total": summary.tasks_total,
+                "tasks_completed": summary.tasks_completed,
+                "tasks_failed": summary.tasks_failed,
+                "tasks_blocked": summary.tasks_blocked,
+                "tasks_waiting_approval": summary.tasks_waiting_approval,
+                "requests_used": summary.requests_used,
+                "recovered_tasks": recovered,
+            }))
+            return 0
+        finally:
+            await lstore.close()
+            await pipeline.close()
+            await engine.aclose()
+    finally:
+        await mstore.close()
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ai-look", description="AI Look authorized Adapter 2 CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -327,6 +414,21 @@ def _build_parser() -> argparse.ArgumentParser:
     p_retest.add_argument("--output-json", default=None)
     p_retest.add_argument("--output-csv", default=None)
     p_retest.add_argument("--output-sarif", default=None)
+
+    p_mission = sub.add_parser("mission", help="Run, resume, or inspect a persistent autonomous mission")
+    p_mission.add_argument("mission_action", choices=("run", "resume", "status"))
+    p_mission.add_argument("--mission-id", default=None)
+    p_mission.add_argument("--scope-file", default=None)
+    p_mission.add_argument("--target", default=None)
+    p_mission.add_argument("--project-id", default="default")
+    p_mission.add_argument("--scan-id", default=None)
+    p_mission.add_argument("--objective", default="")
+    p_mission.add_argument("--db-path", default="data/lifecycle.db")
+    p_mission.add_argument("--output-json", default=None)
+    p_mission.add_argument("--enable-lab-fixtures", action="store_true")
+    p_mission.add_argument("--approve-tool", action="append", default=[])
+    p_mission.add_argument("--max-cycles", type=int, default=6)
+    p_mission.add_argument("--allow-private-ips", action="store_true")
     return parser
 
 
@@ -340,4 +442,6 @@ def cli_main(argv: Optional[Sequence[str]] = None) -> int:
         return asyncio.run(_run_assess(args))
     if args.command == "retest":
         return asyncio.run(_run_retest(args))
+    if args.command == "mission":
+        return asyncio.run(_run_mission(args))
     return 2
