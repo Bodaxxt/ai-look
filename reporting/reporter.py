@@ -73,6 +73,9 @@ class Reporter:
             "generic_verification_reports": generic_verification_reports,
             "assets": assets,
             "exploration_ledger": exploration_ledger,
+            "enrichment": getattr(result, "enrichment_summary", {}),
+            "discovery": getattr(result, "discovery_summary", {}),
+            "planner_context": getattr(result, "planner_context", {}),
             "coverage_outcome": result.coverage_outcome.value,
             "reason": result.reason,
             "evidence_count": result.evidence_count,
@@ -83,7 +86,7 @@ class Reporter:
         Path(path).write_text(json.dumps([f.model_dump(mode="json") for f in findings], indent=2), encoding="utf-8")
 
     def export_csv(self, findings: list[Finding], path: str) -> None:
-        fields = ["id", "type", "target", "parameter", "method", "severity", "confidence", "cvss_score", "risk_score", "priority_score", "status", "observation_status", "cwe_id", "fingerprint", "source", "first_seen", "last_seen", "remediation", "ml_class", "ml_confidence", "ml_false_positive_risk", "ml_priority_adjustment", "ml_model_version"]
+        fields = ["id", "type", "target", "parameter", "method", "severity", "confidence", "cvss_score", "risk_score", "priority_score", "priority_reasons", "status", "observation_status", "cwe_id", "fingerprint", "source", "first_seen", "last_seen", "remediation", "ml_class", "ml_confidence", "ml_class_suggestions", "ml_cwe_suggestions", "ml_false_positive_risk", "ml_priority_adjustment", "ml_model_version", "rag_citations", "lookup_available", "injection_flags"]
         with open(path, "w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=fields)
             writer.writeheader()
@@ -92,6 +95,19 @@ class Reporter:
                 row["severity"] = f.severity.value
                 row["status"] = f.status.value
                 row["observation_status"] = f.observation_status.value
+                row["priority_reasons"] = "; ".join(f.priority_reasons)
+                row["ml_class_suggestions"] = json.dumps(f.ml_class_suggestions[:3])
+                row["ml_cwe_suggestions"] = json.dumps(f.ml_cwe_suggestions[:3])
+                enrichment = f.enrichment or {}
+                row["rag_citations"] = "; ".join(
+                    str(c.get("citation_id")) for c in (enrichment.get("rag") or {}).get("citations") or []
+                )
+                row["lookup_available"] = json.dumps({
+                    name: bool((res or {}).get("available"))
+                    for name, res in ((enrichment.get("lookup") or {}).get("results") or {}).items()
+                    if isinstance(res, dict)
+                })
+                row["injection_flags"] = "; ".join(enrichment.get("injection_flags") or [])
                 writer.writerow({key: row.get(key) for key in fields})
 
     def export_sarif(
@@ -108,3 +124,45 @@ class Reporter:
             candidates_count=candidates_count,
             coverage_count=coverage_count,
         )
+
+
+    def export_html(self, findings: list[Finding], path: str, *, title: str = "AI Look Report") -> None:
+        """Self-contained HTML report; all finding text is HTML-escaped."""
+        import html as _html
+
+        def esc(value) -> str:
+            return _html.escape(str(value if value is not None else ""), quote=True)
+
+        rows = []
+        for f in findings:
+            enrichment = f.enrichment or {}
+            citations = "; ".join(
+                esc(c.get("citation_id")) for c in (enrichment.get("rag") or {}).get("citations") or []
+            )
+            rows.append(
+                "<tr>"
+                f"<td>{esc(f.type)}</td><td>{esc(f.status.value)}</td>"
+                f"<td>{esc(f.severity.value)}</td><td>{esc(f.cwe_id or '')}</td>"
+                f"<td>{esc(f.target)}</td><td>{esc(f.parameter)}</td>"
+                f"<td>{esc(f.priority_score)}</td>"
+                f"<td>{esc(f.ml_class or '')} ({esc(f.ml_confidence if f.ml_confidence is not None else '')})</td>"
+                f"<td>{citations}</td>"
+                f"<td>{esc(f.remediation)}</td>"
+                "</tr>"
+            )
+        document = (
+            "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
+            f"<title>{esc(title)}</title>"
+            "<style>body{font-family:system-ui,sans-serif;margin:2rem}"
+            "table{border-collapse:collapse;width:100%}"
+            "th,td{border:1px solid #ccc;padding:.4rem;text-align:left;vertical-align:top}"
+            "</style></head><body>"
+            f"<h1>{esc(title)}</h1>"
+            "<p>Deterministic verification decides status/severity/CWE/CVSS. "
+            "ML/RAG/LLM output is advisory only.</p>"
+            "<table><thead><tr><th>Type</th><th>Status</th><th>Severity</th>"
+            "<th>CWE</th><th>Target</th><th>Parameter</th><th>Priority</th>"
+            "<th>ML advisory</th><th>RAG citations</th><th>Remediation</th>"
+            "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></body></html>"
+        )
+        Path(path).write_text(document, encoding="utf-8")

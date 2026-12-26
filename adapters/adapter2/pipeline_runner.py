@@ -76,6 +76,11 @@ class StoredXSSInput(ToolInputBase):
     parameter: str = Field(min_length=1)
 
 
+class CodeInput(ToolInputBase):
+    path: str = Field(min_length=1)
+    advisory_db: str = ""
+
+
 class ProfileUpdateInput(ToolInputBase):
     update_url: str = Field(min_length=1)
     read_url: str = Field(min_length=1)
@@ -269,7 +274,35 @@ def build_default_tool_registry(
         out = TestOutcome.PRESENT if any_verified else (TestOutcome.ABSENT if any_rejected else TestOutcome.INCONCLUSIVE)
         return ToolExecutionResult("authz.matrix", "OK", out, total_reqs, f"evaluated {len(matching)} authz spec(s)")
 
-    # Register all 24 governed capabilities.
+    async def _h_code(tool_id: str, modes, inp: CodeInput):
+        # Offline deterministic Adapter-1 SAST/SCA. Operator approval is
+        # required by the registry; target code is never executed and no
+        # network is used. Findings enter lifecycle/ledger/enrichment.
+        from pathlib import Path as _Path
+        from adapters.adapter1.bridge import ingest_into_orchestrator
+        target = _Path(inp.path)
+        if not target.exists():
+            return ToolExecutionResult(tool_id, "ERROR", TestOutcome.ERROR, 0,
+                                       f"code path does not exist: {inp.path}")
+        summary = ingest_into_orchestrator(
+            orch, target, modes=modes,
+            advisory_db=inp.advisory_db or None,
+        )
+        outcome = TestOutcome.PRESENT if summary["findings"] else TestOutcome.ABSENT
+        return ToolExecutionResult(
+            tool_id, "OK", outcome, 0,
+            f"{tool_id}: {summary['findings']} findings "
+            f"({summary['confirmed']} confirmed, {summary['open']} open)",
+            data=summary,
+        )
+
+    async def _h_sast(_c, inp: CodeInput):
+        return await _h_code("code.sast", ("sast",), inp)
+
+    async def _h_sca(_c, inp: CodeInput):
+        return await _h_code("code.sca", ("sca",), inp)
+
+    # Register all governed capabilities.
     reg.register(ToolSpec("surface.discover", "Bounded GET discovery", ToolRiskLevel.PASSIVE, ApprovalLevel.AUTO, UrlInput, lambda i: [(i.url, "GET")], (RECON_DISCOVERY_WORKER,), 1, ("OBSERVATION",), _h_discover))
     reg.register(ToolSpec("exposure.assess", "Exposed artifact & synthetic canary check", ToolRiskLevel.SAFE_ACTIVE, ApprovalLevel.AUTO, UrlInput, lambda i: [(i.url, "GET")], (RECON_DISCOVERY_WORKER,), 2, ("VERIFICATION",), _h_exposure))
     reg.register(ToolSpec("headers.assess", "Defensive response header check", ToolRiskLevel.PASSIVE, ApprovalLevel.AUTO, UrlInput, lambda i: [(i.url, "GET")], (API_LOGIC_WORKER,), 1, ("VERIFICATION",), _h_headers))
@@ -297,6 +330,10 @@ def build_default_tool_registry(
     # External Nuclei observations: operator-approved only, bounded scanner
     # container on the lab network; results are hypotheses, never findings.
     reg.register(build_nuclei_tool_spec(NucleiRunner(scope)))
+    # Adapter 1 real SAST/SCA: offline, zero request budget, operator-approved
+    # because it reads a local path. Scope extractor is empty (no network).
+    reg.register(ToolSpec("code.sast", "Offline deterministic Python SAST (Adapter 1)", ToolRiskLevel.PASSIVE, ApprovalLevel.OPERATOR_REQUIRED, CodeInput, lambda i: [], (VERIFICATION_WORKER,), 0, ("VERIFICATION",), _h_sast))
+    reg.register(ToolSpec("code.sca", "Offline dependency SCA vs local advisories (Adapter 1)", ToolRiskLevel.PASSIVE, ApprovalLevel.OPERATOR_REQUIRED, CodeInput, lambda i: [], (VERIFICATION_WORKER,), 0, ("VERIFICATION",), _h_sca))
     return reg
 
 
@@ -337,6 +374,24 @@ class Adapter2PipelineRunner:
         self.session_vault = session_vault
         self.authz_specs = list(authz_specs or ())
 
+    def _advisory_context(self) -> Dict[str, Any]:
+        """Sanitized ML/RAG/ledger context for planner/specialists/critic."""
+        from enrichment import planner_context
+        orch = self.orchestrator
+        findings = [f.model_dump(mode="json") for f in orch._raw_findings.values()]
+        enricher = getattr(orch.pipeline, "enricher", None)
+        if enricher is not None and findings:
+            try:
+                findings = enricher.enrich_dicts(findings)
+            except Exception:
+                pass
+        return planner_context(
+            findings,
+            coverage=[r.model_dump(mode="json") for r in orch.context.coverage.records()],
+            ledger_summary=orch.ledger.summary(),
+            app_graph_summary=orch.asset_inventory.summary(),
+        )
+
     async def run(
         self,
         *,
@@ -373,6 +428,7 @@ class Adapter2PipelineRunner:
             seed_parameter_values=self.seed_parameter_values,
             enable_lab_fixtures=self.enable_lab_fixtures,
             check_exposures=self.check_exposures,
+            advisory_context=self._advisory_context,
         )
         coord = WorkerCoordinator(
             ledger=self.orchestrator.ledger,

@@ -1,4 +1,4 @@
-"""Phase 17 end-to-end CLI pipeline, retest wiring, and source-hints tests.
+﻿"""Phase 17 end-to-end CLI pipeline, retest wiring, and source-hints tests.
 
 Uses an in-process loopback ThreadingHTTPServer with pure-Python simulation
 (ZERO subprocess/OS shell execution inside the test fixture) and runs the real
@@ -183,8 +183,8 @@ def test_cli_full_pipeline_assess_and_retest_lifecycle(tmp_path, monkeypatch):
         )
         assert assess_proc.returncode == 0, f"stderr:\n{assess_proc.stderr}\nstdout:\n{assess_proc.stdout}"
         summary = json.loads(assess_proc.stdout.strip().splitlines()[-1])
-        # 25 since Phase 19 (governed external.nuclei.observe added; was 24 in Phase 17).
-        assert summary["tools_registered"] == 25
+        # 27 since deep integration (governed code.sast/code.sca added; was 25 since Phase 19).
+        assert summary["tools_registered"] == 27
         assert summary["planner_cycles"] >= 2
         assert summary["worker_traces"] >= 5
         assert summary["requests_used"] > 0

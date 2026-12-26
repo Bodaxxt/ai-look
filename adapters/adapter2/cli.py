@@ -37,6 +37,18 @@ from .session import AssessmentLedgerStore, AssessmentSession
 from .source_hints import SourceHintBundle
 
 
+def _pipeline_for(args: argparse.Namespace) -> FindingsPipeline:
+    from enrichment import EnrichmentOptions, FindingEnricher
+    options = EnrichmentOptions(
+        enabled=not getattr(args, "no_enrich", False),
+        lookup_mode="network" if getattr(args, "enrich_network", False) else "cache",
+    )
+    return FindingsPipeline(
+        db_name=args.db_path, enable_ai=False,
+        enricher=FindingEnricher(options),
+    )
+
+
 def load_scope_policy_file(path: str | Path) -> ScopeAuthorizationPolicy:
     """Load an explicit ScopeAuthorizationPolicy from JSON, TOML, or simple YAML."""
     file_path = Path(path)
@@ -164,7 +176,7 @@ async def _run_assess(args: argparse.Namespace) -> int:
             print(f"[DENY] Invalid session file: {exc}", file=sys.stderr)
             await engine.aclose()
             return 2
-    pipeline = FindingsPipeline(db_name=args.db_path, enable_ai=False)
+    pipeline = _pipeline_for(args)
     store = AssessmentLedgerStore(args.db_path)
     reporter = Reporter()
     gate = ApprovalGate()
@@ -214,6 +226,21 @@ async def _run_assess(args: argparse.Namespace) -> int:
         for pname in seed_params:
             orch.asset_inventory.register_parameter(args.target, pname, method="GET")
 
+        if getattr(args, "code_path", None):
+            from adapters.adapter1.bridge import ingest_into_orchestrator
+            ingest_into_orchestrator(
+                orch, args.code_path,
+                advisory_db=getattr(args, "advisory_db", None),
+            )
+        if getattr(args, "llm_profile", None):
+            from ai_bridge import register_llm_profiles
+            ai_mgr = ModelProviderManager(db_path=args.db_path)
+            await ai_mgr.connect()
+            await register_llm_profiles(
+                ai_mgr, names=(args.llm_profile,), test=True,
+                enable_tested=True, default=args.llm_profile,
+            )
+            ai_router = ModelRouter(ai_mgr)
         runner = Adapter2PipelineRunner(
             orch,
             approval_gate=gate,
@@ -254,6 +281,8 @@ async def _run_assess(args: argparse.Namespace) -> int:
             "ai_models_used": sorted(ai_router.budget.summary().get("model_tokens", {}).keys()) if ai_router else [],
             "ai_tokens_used": ai_router.budget.total_tokens if ai_router else 0,
             "ai_cost_usd": ai_router.budget.total_cost_usd if ai_router else 0.0,
+            "enrichment": assessment.enrichment_summary,
+            "discovery": assessment.discovery_summary,
         }))
         return 0
     finally:
@@ -287,7 +316,7 @@ async def _run_retest(args: argparse.Namespace) -> int:
             print(f"[DENY] Invalid session file: {exc}", file=sys.stderr)
             await engine.aclose()
             return 2
-    pipeline = FindingsPipeline(db_name=args.db_path, enable_ai=False)
+    pipeline = _pipeline_for(args)
     reporter = Reporter()
     try:
         runners = build_default_retest_runners(
@@ -352,7 +381,7 @@ async def _run_mission(args: argparse.Namespace) -> int:
         mission_id = args.mission_id or f"mission-{uuid.uuid4().hex[:8]}"
         budget = BudgetManager(default_max_requests=policy.max_requests_budget)
         engine = RequestEngine(policy, config=RequestConfig(allow_private_ips=bool(args.allow_private_ips)))
-        pipeline = FindingsPipeline(db_name=args.db_path, enable_ai=False)
+        pipeline = _pipeline_for(args)
         lstore = AssessmentLedgerStore(args.db_path)
         gate = ApprovalGate()
         for tool_id in args.approve_tool or []:
@@ -387,6 +416,12 @@ async def _run_mission(args: argparse.Namespace) -> int:
                     asset_ids=ep_ids, tool_input={"url": args.target}, depends_on=(t_disc.task_id,), priority=70,
                 )
                 recovered = 0
+            if getattr(args, "code_path", None):
+                from adapters.adapter1.bridge import ingest_into_orchestrator
+                ingest_into_orchestrator(
+                    orch, args.code_path,
+                    advisory_db=getattr(args, "advisory_db", None),
+                )
             summary = await ctrl.run(max_cycles=max(1, int(args.max_cycles)))
             await orch.finalize(args.output_json)
             print(json.dumps({
@@ -434,6 +469,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_assess.add_argument("--allow-private-ips", action="store_true")
     p_assess.add_argument("--session-file", default=None, help="Local JSON session file (identity_id/role/headers); gitignored, never logged")
     p_assess.add_argument("--session-identity", default=None, help="Override identity_id from the session file")
+    p_assess.add_argument("--code-path", default=None, help="Local code path for Adapter-1 SAST/SCA ingestion")
+    p_assess.add_argument("--advisory-db", default=None, help="Local SCA advisory JSON")
+    p_assess.add_argument("--no-enrich", action="store_true", help="Disable advisory ML/RAG enrichment")
+    p_assess.add_argument("--enrich-network", action="store_true", help="Allow live authoritative lookup during enrichment")
+    p_assess.add_argument("--llm-profile", default=None, help="Register+test+enable an llm_providers profile (e.g. groq-qwen) in the model router")
 
     p_retest = sub.add_parser("retest", help="Run a scope-gated finding retest with real verifiers")
     p_retest.add_argument("--scope-file", required=True)
@@ -449,6 +489,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_retest.add_argument("--output-json", default=None)
     p_retest.add_argument("--output-csv", default=None)
     p_retest.add_argument("--output-sarif", default=None)
+    p_retest.add_argument("--no-enrich", action="store_true")
+    p_retest.add_argument("--enrich-network", action="store_true")
 
     p_mission = sub.add_parser("mission", help="Run, resume, or inspect a persistent autonomous mission")
     p_mission.add_argument("mission_action", choices=("run", "resume", "status"))
@@ -464,6 +506,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_mission.add_argument("--approve-tool", action="append", default=[])
     p_mission.add_argument("--max-cycles", type=int, default=6)
     p_mission.add_argument("--allow-private-ips", action="store_true")
+    p_mission.add_argument("--code-path", default=None)
+    p_mission.add_argument("--advisory-db", default=None)
+    p_mission.add_argument("--no-enrich", action="store_true")
+    p_mission.add_argument("--enrich-network", action="store_true")
     return parser
 
 

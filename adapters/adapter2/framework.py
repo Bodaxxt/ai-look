@@ -227,6 +227,8 @@ class DetectionCandidate:
     evidence: Sequence[Evidence]
     reason: str
     verification_required: str
+    # Advisory ML/RAG enrichment; never promotes a candidate to a finding.
+    enrichment: dict = field(default_factory=dict, compare=False, repr=False)
 
     def __post_init__(self):
         if not self.finding_type or not self.target or not self.technique:

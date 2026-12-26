@@ -93,6 +93,32 @@ def generate_sarif_report(
                 "observationStatus": finding.observation_status.value,
                 "source": finding.source,
                 "cweId": finding.cwe_id,
+                "priorityScore": finding.priority_score,
+                "priorityReasons": list(finding.priority_reasons),
+                # Advisory only; never changes SARIF level/rule identity.
+                "mlAdvisory": {
+                    "class": finding.ml_class,
+                    "confidence": finding.ml_confidence,
+                    "classSuggestions": finding.ml_class_suggestions[:3],
+                    "cweSuggestions": finding.ml_cwe_suggestions[:3],
+                    "falsePositiveRisk": finding.ml_false_positive_risk,
+                    "modelVersion": finding.ml_model_version,
+                },
+                "ragCitations": [
+                    {
+                        "citationId": c.get("citation_id"),
+                        "title": c.get("title"),
+                        "source": c.get("source"),
+                        "license": c.get("license"),
+                    }
+                    for c in ((finding.enrichment or {}).get("rag") or {}).get("citations") or []
+                ],
+                "lookupAvailable": {
+                    name: bool((res or {}).get("available"))
+                    for name, res in (((finding.enrichment or {}).get("lookup") or {}).get("results") or {}).items()
+                    if isinstance(res, dict)
+                },
+                "injectionFlags": (finding.enrichment or {}).get("injection_flags") or [],
             },
         }
         results.append(result_entry)

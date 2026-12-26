@@ -70,6 +70,9 @@ class AssessmentResult:
     generic_verification_reports: List[VerificationReport] = field(default_factory=list)
     assets: List[AssetRecord] = field(default_factory=list)
     exploration_ledger: Dict[str, Any] = field(default_factory=dict)
+    enrichment_summary: Dict[str, Any] = field(default_factory=dict)
+    discovery_summary: Dict[str, Any] = field(default_factory=dict)
+    planner_context: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def evidence_count(self) -> int:
@@ -120,6 +123,7 @@ class AssessmentOrchestrator:
         self._outcomes: List[TestOutcome] = []
         self._reasons: List[str] = []
         self._finalized = False
+        self._discovery_summary: Dict[str, Any] = {}
 
     @property
     def asset_inventory(self) -> AssetInventory:
@@ -306,6 +310,138 @@ class AssessmentOrchestrator:
             parameter="",
         )
         return discovery_result
+
+    def ingest_crawl_result(self, crawl: Any) -> Dict[str, Any]:
+        """Unify Abdallah's bounded crawler/forms with Hamza's asset graph.
+
+        Pages/inputs/forms are registered into AssetInventory with scope
+        classification (out-of-scope stays recorded, never tested), deduped
+        by canonical asset identity, and summarized in the ledger. No new
+        network access happens here; budget was spent by the crawler itself
+        through the shared RequestEngine/BudgetManager.
+        """
+        pages = list(getattr(crawl, "pages", []) or [])
+        inputs = list(getattr(crawl, "inputs", []) or [])
+        before = len(self.asset_inventory.all_assets())
+        registered_pages = 0
+        out_of_scope = 0
+        for url in pages:
+            try:
+                record = self.asset_inventory.register_url_hierarchy(
+                    url, method="GET",
+                    discovery_source=DiscoverySource.PASSIVE_HTML,
+                    provenance="bounded crawler page",
+                )
+            except Exception:
+                continue
+            registered_pages += 1
+            if record.scope_status != AssetScopeStatus.AUTHORIZED:
+                out_of_scope += 1
+        registered_inputs = 0
+        seen_inputs = set()
+        for item in inputs:
+            url = getattr(item, "url", "") or ""
+            method = (getattr(item, "method", "GET") or "GET").upper()
+            params = getattr(item, "parameters", {}) or {}
+            key = (url, method, tuple(sorted(params)))
+            if key in seen_inputs:
+                continue
+            seen_inputs.add(key)
+            try:
+                self.asset_inventory.register_url_hierarchy(
+                    url, method=method,
+                    discovery_source=DiscoverySource.PASSIVE_HTML,
+                    provenance=f"crawler input:{getattr(item, 'source', 'crawl')}",
+                )
+                for name in params:
+                    self.asset_inventory.register_parameter(
+                        url, str(name), method=method,
+                        parameter_location="QUERY" if method == "GET" else "BODY",
+                        discovery_source=DiscoverySource.PASSIVE_HTML,
+                        provenance="crawler form/query input",
+                    )
+                registered_inputs += 1
+            except Exception:
+                continue
+        summary = {
+            "source": "bounded_crawler",
+            "pages_seen": len(pages),
+            "pages_registered": registered_pages,
+            "inputs_seen": len(inputs),
+            "inputs_registered": registered_inputs,
+            "inputs_deduped": len(inputs) - len(seen_inputs),
+            "out_of_scope_pages": out_of_scope,
+            "assets_before": before,
+            "assets_after": len(self.asset_inventory.all_assets()),
+            "skipped": list(getattr(crawl, "skipped", []) or [])[:50],
+            "blocked": list(getattr(crawl, "blocked", []) or [])[:50],
+            "request_count": int(getattr(crawl, "request_count", 0) or 0),
+        }
+        self._discovery_summary = summary
+        anchors = [self.session.target_endpoint_asset_id] if self.session.target_endpoint_asset_id else []
+        try:
+            self.ledger.record_observation(
+                title="Bounded crawler discovery unified",
+                summary=f"{registered_pages} pages, {registered_inputs} inputs registered into asset graph",
+                source="BoundedCrawler",
+                asset_ids=anchors,
+                payload={k: summary[k] for k in (
+                    "pages_seen", "inputs_seen", "inputs_registered",
+                    "out_of_scope_pages", "request_count")},
+            )
+        except Exception:
+            pass
+        return summary
+
+    def ingest_code_findings(
+        self, findings: Sequence[Finding], *, coverage_summary: Optional[Dict[str, Any]] = None,
+        source_label: str = "adapter1",
+    ) -> Dict[str, Any]:
+        """Ingest real Adapter-1 SAST/SCA findings into lifecycle/ledger.
+
+        CONFIRMED code findings are recorded as confirmed; OPEN ones stay
+        candidates-for-review (never promoted by ingestion or ML). They flow
+        through the same FindingsPipeline enrichment/persistence at finalize.
+        """
+        added = 0
+        confirmed = 0
+        for finding in findings:
+            if not isinstance(finding, Finding):
+                raise TypeError("code findings must be Core Finding values")
+            fingerprint = self.context.dedup_engine.generate_fingerprint(finding)
+            finding.fingerprint = fingerprint
+            if fingerprint not in self._raw_findings:
+                self._raw_findings[fingerprint] = finding
+                added += 1
+            if finding.status == FindingStatus.CONFIRMED:
+                confirmed += 1
+            self.context.coverage.record(
+                input_id=f"code:{fingerprint[:12]}",
+                test_family=(finding.source or source_label).upper(),
+                outcome=TestOutcome.PRESENT,
+                target=finding.target,
+                finding_type=finding.type,
+                parameter=finding.parameter,
+                method=finding.method or "SAST",
+                parameter_location="CODE",
+                evidence=list(finding.evidence[:2]),
+                reason=f"{source_label} deterministic code analysis",
+            )
+        self._outcomes.append(TestOutcome.PRESENT if findings else TestOutcome.ABSENT)
+        anchors = [self.session.target_endpoint_asset_id] if self.session.target_endpoint_asset_id else []
+        try:
+            self.ledger.record_observation(
+                title=f"{source_label} code scan ingested",
+                summary=f"{len(findings)} code findings ({confirmed} confirmed, {len(findings)-confirmed} open) from Adapter 1",
+                source=source_label,
+                asset_ids=anchors,
+                payload={"findings": len(findings), "confirmed": confirmed,
+                         "coverage": str(coverage_summary or {})[:400]},
+            )
+        except Exception:
+            pass
+        return {"added": added, "findings": len(findings), "confirmed": confirmed,
+                "open": len(findings) - confirmed, "coverage": coverage_summary or {}}
 
     def add_result(
         self,
@@ -1576,12 +1712,35 @@ class AssessmentOrchestrator:
         self.ledger.verify_integrity()
         if self.ledger_store is not None:
             await self.ledger_store.save_session(self.session)
+        candidates = list(self._candidates.values())
+        enricher = getattr(self.pipeline, "enricher", None)
+        if enricher is not None and candidates:
+            try:
+                candidates = enricher.enrich_candidates(candidates)
+            except Exception:
+                pass
+        enrichment_summary: Dict[str, Any] = {}
+        planner_ctx: Dict[str, Any] = {}
+        if enricher is not None:
+            try:
+                enrichment_summary = enricher.status()
+                from enrichment import planner_context as _planner_context
+                planner_ctx = _planner_context(
+                    [f.model_dump(mode="json") for f in findings],
+                    coverage=[r.model_dump(mode="json") for r in self.context.coverage.records()],
+                    ledger_summary=self.ledger.summary(),
+                )
+            except Exception:
+                enrichment_summary = {"enabled": True, "error": "status_unavailable"}
         assessment = AssessmentResult(
             project_id=self.context.project_id,
             scan_id=self.context.scan_id,
             target=self.context.target_url,
             findings=findings,
-            candidates=list(self._candidates.values()),
+            candidates=candidates,
+            enrichment_summary=enrichment_summary,
+            discovery_summary=dict(self._discovery_summary),
+            planner_context=planner_ctx,
             coverage_records=self.context.coverage.records(),
             verification_reports=list(self._verification_reports.values()),
             xss_verification_reports=list(self._xss_verification_reports.values()),

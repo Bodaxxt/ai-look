@@ -118,6 +118,12 @@ def build_mission_dashboard_snapshot(
             "severity": f.severity.value,
             "status": f.status.value,
             "observation_status": f.observation_status.value,
+            "cwe_id": f.cwe_id,
+            "priority_score": f.priority_score,
+            "priority_reasons": list(f.priority_reasons),
+            "ml_class": f.ml_class,
+            "ml_confidence": f.ml_confidence,
+            "enrichment": f.enrichment or {},
         }
         for f in findings
         if f.observation_status == ObservationStatus.PRESENT
@@ -130,6 +136,7 @@ def build_mission_dashboard_snapshot(
             "technique": c.technique,
             "confidence": c.confidence,
             "promoted": False,
+            "enrichment": getattr(c, "enrichment", {}) or {},
         }
         for c in candidates
     )

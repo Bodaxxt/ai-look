@@ -76,6 +76,7 @@ class AutonomousPlanner:
         seed_parameter_values: Optional[Dict[str, str]] = None,
         enable_lab_fixtures: bool = False,
         check_exposures: bool = False,
+        advisory_context=None,
     ) -> None:
         self.inventory = inventory
         self.ledger = ledger
@@ -89,6 +90,9 @@ class AutonomousPlanner:
         self.seed_parameter_values = dict(seed_parameter_values or {})
         self.enable_lab_fixtures = bool(enable_lab_fixtures)
         self.check_exposures = bool(check_exposures)
+        # Sanitized ML/RAG/lookup/ledger/app-graph context (dict or callable).
+        # Advisory only: drafts still pass scope/budget/approval gates.
+        self.advisory_context = advisory_context
         self._queued_frontier: Set[Tuple[str, Tuple[str, ...], str, str]] = set()
         # Hydrate existing frontier from ledger to survive restarts cleanly.
         for node in self.ledger.nodes(LedgerNodeKind.INTENT):
@@ -287,7 +291,13 @@ class AutonomousPlanner:
     async def _propose_llm(self) -> List[PlannedIntentDraft]:
         assert self.model_router is not None
         env = UntrustedDataEnvelope()
+        advisory = {}
+        try:
+            advisory = self.advisory_context() if callable(self.advisory_context) else (self.advisory_context or {})
+        except Exception:
+            advisory = {}
         untrusted = {
+            "advisory_ml_rag_context": advisory,
             "assets": [
                 {
                     "asset_id": r.asset_id,
@@ -336,6 +346,32 @@ class AutonomousPlanner:
             )
         return drafts
 
+    def _order_by_advisory(self, drafts):
+        """Stable-sort offline drafts toward ML-suggested vuln classes.
+
+        Advisory only: ordering never creates intents, skips gates, or
+        drops drafts; deterministic scope/budget checks still decide.
+        """
+        try:
+            advisory = self.advisory_context() if callable(self.advisory_context) else (self.advisory_context or {})
+        except Exception:
+            return drafts
+        class_to_capability = {
+            "sqli": "sqli.assess", "xss": "xss.assess",
+            "access_control": "authz.matrix", "ssrf": "lab.ssrf",
+            "pathtraver": "lab.path_traversal", "cmdi": "cmdi.assess",
+        }
+        boost: Dict[str, float] = {}
+        for item in (advisory.get("findings") or []):
+            ml = item.get("ml_advisory") or {}
+            capability = class_to_capability.get(str(ml.get("class") or ""))
+            if capability:
+                boost[capability] = max(boost.get(capability, 0.0),
+                                        float(ml.get("confidence") or 0.0))
+        if not boost:
+            return drafts
+        return sorted(drafts, key=lambda d: -boost.get(d.capability, 0.0))
+
     async def plan_cycle(self) -> PlannerCycleResult:
         if not self.inventory.authorized_assets():
             return PlannerCycleResult((), (), PlannerStopReason.NO_AUTHORIZED_ASSETS)
@@ -357,6 +393,7 @@ class AutonomousPlanner:
                 drafts = self._propose_offline()
         else:
             drafts = self._propose_offline()
+            drafts = self._order_by_advisory(drafts)
 
         created: List[LedgerNode] = []
         rejected: List[str] = []

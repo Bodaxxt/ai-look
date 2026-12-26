@@ -103,6 +103,8 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--no-waf", action="store_true", help="Skip WAF observation")
     scan.add_argument("--ml", action="store_true", help="Enable advisory ML triage for this scan")
     scan.add_argument("--ml-model", help="ML JSON artifact path (default from config)")
+    scan.add_argument("--no-enrich", action="store_true", help="Disable advisory ML/RAG enrichment")
+    scan.add_argument("--enrich-network", action="store_true", help="Allow live authoritative lookup in enrichment")
     scan.add_argument("--json", dest="json_path", help="Write JSON report to this path")
     scan.add_argument("--csv", dest="csv_path", help="Write findings CSV to this path")
 
@@ -134,6 +136,8 @@ def build_parser() -> argparse.ArgumentParser:
         code.add_argument("--csv", dest="csv_path", help="Write findings CSV")
         code.add_argument("--ml", action="store_true", help="Enable advisory ML triage")
         code.add_argument("--ml-model", help="ML JSON artifact path (default from config)")
+        code.add_argument("--no-enrich", action="store_true")
+        code.add_argument("--enrich-network", action="store_true")
         code.add_argument(
             "--fail-on-findings",
             action="store_true",
@@ -282,6 +286,15 @@ def build_parser() -> argparse.ArgumentParser:
     knowledge_rollback.add_argument("--index", help="RAG index path")
     knowledge_rollback.add_argument("--update-dir", help="Local update state/document directory")
 
+    unified_benchmark = subparsers.add_parser(
+        "unified-benchmark",
+        help="Compare deterministic vs +ML vs +ML/RAG vs +LLM(mock) and rules/single/multi-agent on lab fixtures",
+    )
+    unified_benchmark.add_argument("--json", dest="json_path")
+    enrichment_status = subparsers.add_parser(
+        "enrichment-status", help="Show ML/RAG/lookup/LLM/knowledge integration status"
+    )
+    enrichment_status.add_argument("--json", dest="json_path")
     serve = subparsers.add_parser("serve", help="Serve local JSON API (dashboard served by api.server)")
     serve.add_argument("--host")
     serve.add_argument("--port", type=int)
@@ -381,6 +394,10 @@ async def _run(args: argparse.Namespace) -> int:
         settings.ml.enabled = True
     if getattr(args, "ml_model", None):
         settings.ml.model_path = args.ml_model
+    if getattr(args, "no_enrich", False):
+        settings.enrichment.enabled = False
+    if getattr(args, "enrich_network", False):
+        settings.enrichment.lookup = "network"
     configure_logging(settings.app.log_level)
     if settings.database.path != ":memory:":
         Path(settings.database.path).parent.mkdir(parents=True, exist_ok=True)
@@ -743,6 +760,29 @@ async def _run(args: argparse.Namespace) -> int:
                 _write_json(args.json_path, result)
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0 if result.get("ok", result.get("rolled_back", True)) else 2
+
+    if args.command == "unified-benchmark":
+        from unified_benchmark import run_unified_benchmark
+        result = run_unified_benchmark()
+        if args.json_path:
+            _write_json(args.json_path, result)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.command == "enrichment-status":
+        from ai_bridge import llm_status
+        from enrichment import EnrichmentOptions, FindingEnricher
+        enricher = FindingEnricher(EnrichmentOptions.from_settings(settings))
+        updater = _knowledge_updater(settings)
+        result = {
+            "enrichment": enricher.status(),
+            "knowledge": updater.status(),
+            "llm": llm_status(),
+        }
+        if args.json_path:
+            _write_json(args.json_path, result)
+        print(json.dumps(result, indent=2, ensure_ascii=False, default=str))
+        return 0
 
     if args.command == "serve":
         from api_server import ApiApplication, serve as serve_api
