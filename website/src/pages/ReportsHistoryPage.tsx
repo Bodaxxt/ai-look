@@ -1,0 +1,175 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Download, FileSpreadsheet, History } from 'lucide-react';
+import { api, ApiError } from '../lib/api';
+import type { MissionEventItem } from '../lib/types';
+import {
+  EmptyState,
+  ErrorBanner,
+  OriginBadge,
+  SectionHeader,
+  StatusPill,
+  TelemetryCard,
+} from '../components/ui/Primitives';
+
+export function ReportsHistoryPage({ refreshTick }: { refreshTick: number }) {
+  const [dbScans, setDbScans] = useState<
+    Array<{ scan_id: string; project_id: string; scan_date: string; findings_count: number; origin: string }>
+  >([]);
+  const [artifacts, setArtifacts] = useState<
+    Array<{ name: string; relative_path: string; format: string; size_bytes: number; origin: string }>
+  >([]);
+  const [events, setEvents] = useState<MissionEventItem[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const [rep, ev] = await Promise.all([api.reports(), api.auditEvents(100)]);
+      setDbScans(rep.db_scans);
+      setArtifacts(rep.artifact_files);
+      setEvents(ev.events);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Unable to load reports and audit history.');
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load, refreshTick]);
+
+  const uniqueProjects = Array.from(new Set(dbScans.map((s) => s.project_id)));
+
+  return (
+    <div>
+      <SectionHeader
+        eyebrow="Reporting & Auditability"
+        title="Reports & History"
+        description="Export live Core DB projects to JSON, CSV, or SARIF 2.1.0, inspect historical Phase 18 Docker artifacts, and audit append-only mission events."
+      />
+
+      {error ? <ErrorBanner message={error} onDismiss={() => setError(null)} /> : null}
+
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+        <TelemetryCard className="xl:col-span-6">
+          <h2 className="font-display mb-3 text-sm font-semibold text-[var(--text-primary)]">
+            Live Core DB Scans & Export ({dbScans.length})
+          </h2>
+          {uniqueProjects.length ? (
+            <div className="mb-3 flex flex-wrap gap-2">
+              {uniqueProjects.map((pid) => (
+                <div key={pid} className="flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2.5 py-1.5 text-xs">
+                  <span className="font-mono-num text-[var(--text-primary)]">{pid}:</span>
+                  {(['json', 'csv', 'sarif'] as const).map((fmt) => (
+                    <a
+                      key={fmt}
+                      href={`/api/v1/reports/export/${encodeURIComponent(pid)}?format=${fmt}`}
+                      className="inline-flex items-center gap-1 rounded border border-[var(--border-strong)] px-1.5 py-0.5 font-mono-num text-[10px] uppercase text-[var(--accent-cyan)] hover:bg-[var(--accent-cyan-soft)]"
+                    >
+                      <Download className="h-2.5 w-2.5" />
+                      {fmt}
+                    </a>
+                  ))}
+                </div>
+              ))}
+            </div>
+          ) : null}
+          {dbScans.length ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[var(--border-subtle)] text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                  <tr>
+                    <th className="py-2 pr-3">Scan ID</th>
+                    <th className="py-2 pr-3">Project</th>
+                    <th className="py-2 pr-3">Findings</th>
+                    <th className="py-2">Origin</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-subtle)]">
+                  {dbScans.map((s) => (
+                    <tr key={s.scan_id}>
+                      <td className="font-mono-num py-2 pr-3 text-[var(--text-primary)]">{s.scan_id}</td>
+                      <td className="py-2 pr-3 text-[var(--text-secondary)]">{s.project_id}</td>
+                      <td className="font-mono-num py-2 pr-3">{s.findings_count}</td>
+                      <td className="py-2"><OriginBadge origin={s.origin} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <EmptyState title="No live DB scans yet" description="Run an authorized assessment to export live JSON, CSV, or SARIF 2.1.0 reports." icon={FileSpreadsheet} />
+          )}
+        </TelemetryCard>
+
+        <TelemetryCard className="xl:col-span-6">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+              Historical Phase 18 Artifacts ({artifacts.length})
+            </h2>
+            <OriginBadge origin="ARTIFACT_REPORT" />
+          </div>
+          {artifacts.length ? (
+            <div className="max-h-72 overflow-y-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[var(--border-subtle)] text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                  <tr>
+                    <th className="py-2 pr-3">File</th>
+                    <th className="py-2 pr-3">Format</th>
+                    <th className="py-2 text-right">Size</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-subtle)] font-mono-num">
+                  {artifacts.map((a) => (
+                    <tr key={a.name}>
+                      <td className="py-1.5 pr-3 text-[var(--text-primary)]">{a.name}</td>
+                      <td className="py-1.5 pr-3"><StatusPill label={a.format} tone="cyan" /></td>
+                      <td className="py-1.5 text-right text-[var(--text-muted)]">{(a.size_bytes / 1024).toFixed(1)} KB</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="py-8 text-center text-xs text-[var(--text-muted)]">No files detected under artifacts/phase18/.</div>
+          )}
+        </TelemetryCard>
+      </div>
+
+      <TelemetryCard className="mt-4">
+        <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+          <History className="h-4 w-4 text-[var(--accent-cyan)]" />
+          Append-Only Mission Audit Ledger ({events.length})
+        </div>
+        {events.length ? (
+          <div className="max-h-72 overflow-y-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-[var(--border-subtle)] text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                <tr>
+                  <th className="py-2 pr-3">Time (UTC)</th>
+                  <th className="py-2 pr-3">Mission</th>
+                  <th className="py-2 pr-3">Event</th>
+                  <th className="py-2 pr-3">Actor</th>
+                  <th className="py-2">Summary</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {events.map((ev) => (
+                  <tr key={ev.event_id}>
+                    <td className="font-mono-num whitespace-nowrap py-1.5 pr-3 text-[10.5px] text-[var(--text-muted)]">
+                      {ev.timestamp.slice(0, 19).replace('T', ' ')}
+                    </td>
+                    <td className="font-mono-num py-1.5 pr-3 text-[11px] text-[var(--text-secondary)]">{ev.mission_id}</td>
+                    <td className="font-mono-num py-1.5 pr-3 text-[10.5px] text-[var(--accent-cyan)]">{ev.event_type}</td>
+                    <td className="font-mono-num py-1.5 pr-3 text-[10.5px] text-[var(--text-muted)]">{ev.actor}</td>
+                    <td className="py-1.5 text-[var(--text-primary)]">{ev.summary}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="py-8 text-center text-xs text-[var(--text-muted)]">No mission audit events recorded yet.</div>
+        )}
+      </TelemetryCard>
+    </div>
+  );
+}

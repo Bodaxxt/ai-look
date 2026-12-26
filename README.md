@@ -4,7 +4,7 @@
 
 ### An AI-Augmented, Lifecycle-Wide Web Application Security Assessment Platform
 
-![Phases 0–6 accepted](https://img.shields.io/badge/Phases%200%E2%80%936-Accepted-691A26)
+![Phases 0–25 accepted](https://img.shields.io/badge/Phases%200%E2%80%9325-Accepted-691A26)
 ![Python 3.10](https://img.shields.io/badge/Python-3.10-36454F?logo=python&logoColor=white)
 [![GitHub stars](https://img.shields.io/github/stars/hamzawy-s/ai-look?style=flat&color=691A26)](https://github.com/hamzawy-s/ai-look/stargazers)
 
@@ -20,7 +20,7 @@ AI Look combines deterministic security checks with structured evidence, finding
 
 Security assessment tools often blur the distinction between a suspicious response and a verified vulnerability. AI Look keeps those stages separate. Authorized adapters execute bounded checks, retain request and response evidence, and report unverified observations as candidates. Only confirmed Core Findings enter the finding lifecycle and its AI analysis path.
 
-The repository contains a shared Core Engine, scope and HTTP request controls, DAST orchestration, offline Python SAST, offline SCA, coverage collection, and report exporters. `main.py` exposes bounded DAST and code-scan CLIs; a service API is not exposed yet.
+The repository contains a shared Core Engine, scope and HTTP request controls, independent adapter families, assessment orchestration, persistent autonomous missions, passive browser/HAR application state intelligence, declarative multi-identity authorization intelligence, multi-model specialist orchestration, competitive evaluation benchmarking, coverage collection, and JSON/CSV/SARIF 2.1.0 exporters. `main.py` is the unified entry point: zero-arg Core initialization, Abdallah Sprint 1.1-5.2 commands (`scan`, `sast`/`sca`/`scan-code`, ML, RAG, knowledge, LLM, reports, local JSON API), and Hamza Phase 17+ scope-required `assess`, `retest`, and `mission` (`run`/`resume`/`status`) commands. The integrated tree also contains offline Python SAST, offline SCA, classical-ML triage, hybrid RAG, authoritative knowledge lookup/update, and the FastAPI/React web platform.
 
 ## Core engineering principles
 
@@ -46,12 +46,14 @@ flowchart TD
     G --> H[AdapterScanResult]
     H --> I[AssessmentOrchestrator]
     I --> J[CoverageCollector]
+    I --> S[AssetInventory and ExplorationLedger]
     I --> K{Result type}
     K -->|DetectionCandidate| L[Candidate assessment report]
     K -->|Confirmed Core Finding| M[Existing FindingsPipeline]
     M --> N[Finding lifecycle and persistence]
     M --> O[Eligible AI explanation and remediation]
     J --> P[Assessment report]
+    S --> P
     L --> P
     N --> P
     O --> P
@@ -81,7 +83,6 @@ For a multi-adapter scan, create one `BudgetManager` and inject the same instanc
 | Cross-Site Scripting | The explicit Phase 6 `AssessmentOrchestrator.assess_xss()` workflow screens GET query inputs with an inert marker and verifies supported HTML body reflections in isolated Chromium. Only exact browser proof can promote a matching candidate. Legacy scans and unsupported contexts remain candidate-only. |
 | WAF | Harmless baseline, query-marker, and header-marker probes can produce an informational vendor observation. An HTTP status alone is insufficient. |
 | Backend fingerprinting | Passive signals from explicit response headers; no active fingerprinting requests. |
-| SSRF, LFI, Command Injection | Adapter interfaces are present, but scans report **SKIPPED** pending controlled verification workflows. |
 | Orchestration and reporting | Deduplicated coverage, confirmed-finding lifecycle integration, and separate candidate reporting. |
 | SAST | Offline Python AST analysis with bounded intra-file taint tracking for SQL/command/code injection, unsafe deserialization, hardcoded secrets, path traversal, SSRF, and weak hashes. Target code is never executed. |
 | SCA | Offline inventory of Python/npm manifests matched against a local JSON advisory database through a provider interface. No live OSV/NVD lookup is performed. |
@@ -89,7 +90,19 @@ For a multi-adapter scan, create one `BudgetManager` and inject the same instanc
 | Knowledge lookup | Direct NVD CVE, MITRE CWE, CISA KEV, FIRST EPSS, and OSV lookup with cache TTL, provenance, offline/stale fallback, and rate-limit handling. |
 | Hybrid RAG | Local BM25 + TF-IDF vector + reciprocal-rank fusion + reranking over seed remediation summaries, project docs, and explicitly licensed private corpus records. Results are cited and treated as untrusted. |
 | ML-guided RAG + knowledge updates | Authoritative finding fields and sanitized evidence outrank confidence-weighted ML suggestions in multi-query retrieval. Official NVD/KEV/EPSS/OSV/CWE feeds update the local index incrementally with quarantine, validation, atomic publish, and rollback. |
-| Reports and API | Deterministic Arabic/English technical/executive reports, optional replaceable OpenAI-compatible LLM behind a strict validator, and a local JSON API. No dashboard/frontend is served. |
+| Reports and API | Deterministic Arabic/English technical/executive reports, optional replaceable OpenAI-compatible LLM behind a strict validator, a local JSON API (`main.py serve`), and the FastAPI + React web platform under `api/` + `website/`. |
+| Asset Intelligence & Surface Discovery | Phase 7 `AssetInventory` (10 canonical SHA-256 asset types, fail-closed `ScopeEngine` classification, typed relationships), zero-network `PassiveAssetExtractor`, and bounded `TargetSurfaceDiscoveryAdapter` (`MAX_DISCOVERY_REQUESTS = 16`) routed through `execute_request()`. |
+| Exploration & Hypothesis Ledger | Phase 7 `ExplorationLedger` (`GOAL`, `INTENT`, `HYPOTHESIS`, `OBSERVATION`, `EVIDENCE`, `CANDIDATE`, `FINDING_REF`), 128-bit `claim_token` CAS fencing, anti-loop close/reopen rules, deterministic proof gates, `UntrustedDataEnvelope`, and `aiosqlite` `AssessmentLedgerStore` with SHA-256 integrity checks. |
+| Command Injection | First-class Phase 16 `COMMAND_INJECTION` (`CWE-78`) chain (`cmd.py`, `cmd_verification.py`, `assess_cmdi`) hard-gated to loopback + `allow_lab_cmdi=True` + `LAB_FIXTURE` scope, using split-nonce `printf` canaries across 2 interleaved rounds (6 bounded exchanges). |
+| SSRF, LFI, Path Traversal | Loopback-only, fixture-gated deterministic verifiers (`lab.ssrf`, `lab.lfi`, `lab.path_traversal`) using owned callback listeners and disposable sentinel files; OS paths and metadata endpoints blocked. |
+| Autonomous Pipeline & Retest | Phase 17–19 `Adapter2PipelineRunner` registers **25** governed tools in `ToolRegistry` (including `OPERATOR_REQUIRED` `external.nuclei.observe`) wired through `AutonomousPlanner`, `WorkerCoordinator`, `AssessmentOrchestrator`, `--session-file` / `--session-identity` / `--authz-specs` / `--ai-config`, and `build_default_retest_runners()` (26 finding types incl. BOLA/BFLA/BROKEN_AUTH) via `main.py assess` and `main.py retest`. |
+| Mission Controller (Phase 21) | `MissionController` / `MissionStore` (SQLite WAL, `PRAGMA foreign_keys=ON`): explicit state transitions, DAG `MissionTask`s with DFS cycle detection & SHA-256 idempotency, 128-bit CAS fencing tokens, checkpoints, scope-drift guard, crash recovery, and `MissionDashboardReadModel` UI contract. |
+| Browser & App Intelligence (Phase 22) | Strictly passive `GovernedTrafficRecorder` (HAR + Playwright events, pre-persistence secret redaction), SQLite `ApplicationStateGraph` (`{id}` API template normalization, visibility classification), and `DiscoveryIntelligenceAnalyzer`. |
+| Multi-Identity Authz (Phase 23) | `DeclarativeAuthzSpec` (`extra="forbid"`) + `AuthzIntelligenceVerifier` (2-round object/owner proof, anti-status-only & SPA fallback guards) wired into `authz.matrix`, `retest.py`, and CLI `--authz-specs`. |
+| Multi-Model Orchestration (Phase 24) | `MultiAgentOrchestrator` (7 strict-schema specialist roles, distinct Critic model, bounded schema-repair retry, `ModelPerformanceRegistry`, `FrontierModelReadinessRegistry`, `authoritative_security_decision=False` enforced in code). |
+| Competitive Benchmarking (Phase 25) | `ailook-eval-v1` dataset (12 scenarios, modality-separated), Modes A–E (`MODE_E_EXTERNAL_PLATFORM` honestly `UNAVAILABLE`), 14 denominator-documented metrics, and repeated-trial `BenchmarkRunner`. |
+| Exposure Validation | Phase 19/20 `ExposureAssessor` requires per-category content signatures (JSON OpenAPI/Swagger, Swagger UI bundle, `KEY=VALUE`, Prometheus/JSON debug, non-HTML backup/repo) and rejects SPA fallback shells (Juice Shop / crAPI). |
+| Orchestration and reporting | Deduplicated coverage, confirmed-finding lifecycle integration, asset/ledger snapshots, and separate candidate reporting. |
 
 ## Project progress
 
@@ -102,10 +115,32 @@ For a multi-adapter scan, create one `BudgetManager` and inject the same instanc
 | Phase 4 | Unified execution and orchestration | **Accepted** |
 | Phase 5 | Safe SQLi verification and confidence validation | **Accepted** |
 | Phase 6 | Safe reflected XSS verification and browser execution proof | **Accepted** |
+| Phase 7 | Assessment session, asset intelligence & persistent exploration ledger | **Accepted** (PR #6, `0dd33d4`) |
+| Phase 8 | Shared model-agnostic provider manager, encrypted secrets, router & fine-tune prep | **Accepted** (PR #7, `c1f7364`) |
+| Phase 9 | Declarative tool registry, approval gates, bounded planner & specialist workers | **Accepted** (PR #8, `acd23f4`) |
+| Phase 10 | Scope authorization policy, encrypted session vault & multi-role authz matrix | **Accepted** (PR #9, `49d0612`) |
+| Phase 11 | Generalized verifier, expanded checks, WAF comparative & exposure assessors | **Accepted** (PR #10, `d3963be`) |
+| Phase 12 | Deterministic retest engine & optional Adapter 1 source-hint bridge | **Accepted** (PR #11, `0f58c28`) |
+| Phase 13 | Unified CLI, `main.py` fix, SARIF 2.1.0 export, lab manifests & Level 3 benchmarks | **Accepted** (PR #12, `cdd51d3`) |
+| Phase 14 | Host environment audit, Docker Compose isolation repair, lab scope & E2E scripts | **Accepted** (PR #13, `7fb1e4b`) |
+| Phase 15 | Canonical taxonomy, `OPEN_REDIRECT`, `GRAPHQL_AUTHORIZATION_WEAKNESS`, `PATH_TRAVERSAL` & coverage matrix | **Accepted** (PR #14, `4374c47`) |
+| Phase 16 | First-class safe loopback `COMMAND_INJECTION` verification chain | **Accepted** (PR #15, `b701b78`) |
+| Phase 17 | Unified 24-tool CLI pipeline runner, planner expansion & real retest runner wiring | **Accepted** (PR #16, `39f5d43`) |
+| Phase 18 | Governed authenticated CLI sessions (`--session-file`) & crAPI multi-account A/B tests | **Accepted** (PR #17, `85f1934`) |
+| Phase 19 | Governed Nuclei `v3.11.1` adapter (25 tools), tool inventory & SPA exposure signature fix | **Accepted** (PR #18, `cc69a48`) |
+| Phase 20 | Real-shell CMDi Docker fixture, WAF rule `990103`, 11 Docker E2E runs & Windows test harness | **Accepted** (PR #19, `3c43688`) |
+| Phase 21 | Autonomous Mission Controller, persistent task DAG, CAS leases, crash recovery & UI read model | **Accepted** (PR #20, `bdd944e`) |
+| Phase 22 | Passive browser/HAR traffic intelligence, redaction & `ApplicationStateGraph` | **Accepted** (PR #21, `4401864`) |
+| Phase 23 | Declarative multi-identity authorization intelligence, `authz.matrix` & retest wiring | **Accepted** (PR #22, `74134c3`) |
+| Phase 24 | Frontier multi-model specialist orchestration, independent critic & readiness registry | **Accepted** (PR #23, `97b3d23`) |
+| Phase 25 | Competitive evaluation dataset (`ailook-eval-v1`), 14 metrics, Modes A–E & docs reconciliation | **Implemented & verified** (`phase25/competitive-evaluation`, PR #24) |
 
-Phase 4 validation is recorded in [`docs/phase4-audit.md`](docs/phase4-audit.md). The original Windows Python 3.10.11 Phase 4 run recorded 242 collected and passing tests, 34 focused Phase 4 tests, a passing compile check, and a passing Phase 0–3 plus adapter regression set. The GitHub synchronization also retains and updates a remote-only Core fingerprint regression test; the combined repository suite therefore has one additional test.
-
-Phase 5 design, security boundaries, independent review results, and validation are recorded in [`docs/phase5-audit.md`](docs/phase5-audit.md). Phase 6 design, browser network controls, independent review, validation, and limitations are recorded in [`docs/phase6-audit.md`](docs/phase6-audit.md).
+Phase 4–7 audits and unified architecture blueprints live under `docs/`:
+- [`docs/phase4-audit.md`](docs/phase4-audit.md), [`docs/phase5-audit.md`](docs/phase5-audit.md), [`docs/phase6-audit.md`](docs/phase6-audit.md), [`docs/phase7-audit.md`](docs/phase7-audit.md)
+- [`docs/adapter2-current-state-audit.md`](docs/adapter2-current-state-audit.md)
+- [`docs/adapter2-reference-repositories.md`](docs/adapter2-reference-repositories.md)
+- [`docs/adapter2-unified-architecture.md`](docs/adapter2-unified-architecture.md)
+- [`docs/adapter2-roadmap.md`](docs/adapter2-roadmap.md)
 
 ## Repository structure
 
@@ -118,23 +153,30 @@ Phase 5 design, security boundaries, independent review results, and validation 
 │   ├── adapter3/                 # Scheduling and regression components
 │   └── shared/                   # Shared browser, JavaScript, and request helpers
 ├── docs/
+│   ├── adapter2-current-state-audit.md
+│   ├── adapter2-reference-repositories.md
+│   ├── adapter2-roadmap.md
+│   ├── adapter2-unified-architecture.md
 │   ├── phase4-audit.md
 │   ├── phase5-audit.md
 │   ├── phase6-audit.md
-│   └── sprint1-integration.md
+│   ├── sprint1-integration.md
 ├── _legacy/                      # Archived historical regression test (excluded via pytest.ini testpaths)
+│   └── phase7-audit.md
+├── _legacy/                      # Archived historical regression test
 ├── mobile/                       # Project placeholder
 ├── notification/                 # In-process event bus
 ├── reporting/                    # JSON and CSV report exporters
 ├── tests/                         # Unit, regression, and controlled integration tests
-├── website/                       # Project placeholder
+├── website/                       # React/TypeScript web platform
+├── api/                           # FastAPI + SSE web-platform backend
 ├── ai_security.py                # Untrusted evidence prep, injection flags, strict LLM JSON validator
 ├── knowledge.py                  # NVD/CWE/KEV/EPSS/OSV direct lookup + cache/provenance
 ├── knowledge_update.py           # Incremental official-feed RAG updater + rollback
 ├── rag.py                        # Local hybrid BM25/TF-IDF RAG index and benchmark
 ├── ml_rag_pipeline.py            # ML-guided multi-query RAG + report pipeline
 ├── llm_report.py                 # Deterministic + optional validated LLM reports
-├── api_server.py                 # Local JSON API only; no frontend/dashboard
+├── api_server.py                 # Abdallah local JSON API (ML/RAG/LLM/report endpoints)
 ├── config.py                     # YAML settings loader and Pydantic validator
 ├── config.yaml
 ├── core_engine.py
@@ -205,7 +247,7 @@ Do **not** put credentials or API keys in `config.yaml` (`config.py` rejects sec
 
 ## Usage
 
-Initialize the core only:
+Zero-argument invocation initializes and closes the Core Engine:
 
 ```powershell
 python main.py
@@ -266,8 +308,7 @@ Use Sprint 5 knowledge, RAG, report, and API commands:
 
 See [`docs/sprint5-rag-llm-api.md`](docs/sprint5-rag-llm-api.md),
 [`docs/sprint5-1-ml-rag-auto-update.md`](docs/sprint5-1-ml-rag-auto-update.md),
-and [`docs/data-storage.md`](docs/data-storage.md). The API is JSON-only and
-does not serve a dashboard or frontend.
+and [`docs/data-storage.md`](docs/data-storage.md). This `serve` API is JSON-only; the separate FastAPI/React web platform lives under `api/` + `website/` (see `docs/web-platform-architecture.md`).
 
 Run a bounded authorized scan. `--authorized` is required; without it the CLI
 fails before network access. Scope defaults to the target host and port only:
@@ -283,6 +324,16 @@ same-origin and bounded by pages/depth/time; every request also reserves from
 the shared scan budget. SQLi/XSS verification currently supports discovered
 GET query inputs. POST forms are discovered and reported as skipped, not
 submitted.
+Run authorized Adapter 2 assessments, retests, or persistent missions via the scope-required CLI (missing or out-of-scope `--scope-file` exits with code `2` and zero requests):
+
+```powershell
+python main.py assess --scope-file scope.json --target http://127.0.0.1:13000/portal --project-id lab-demo --check-exposures --enable-lab-fixtures --output-json report.json --output-csv report.csv --output-sarif report.sarif.json --allow-private-ips
+python main.py retest --scope-file scope.json --target http://127.0.0.1:13000/portal --project-id lab-demo --enable-lab-fixtures --output-json retest.json --output-csv retest.csv --output-sarif retest.sarif.json --allow-private-ips
+python main.py mission run --scope-file scope.json --target http://127.0.0.1:13000/ --project-id lab-demo --mission-id m-001 --allow-private-ips
+python main.py mission status --mission-id m-001 --db-path data/lifecycle.db
+```
+
+See [`docs/adapter2-final-handover-report.md`](docs/adapter2-final-handover-report.md) for the complete architecture, capability matrix, and Level 3 benchmark summary, and [`lab/README.md`](lab/README.md) for the isolated Docker Compose lab manifests.
 
 ## Testing
 
@@ -306,7 +357,7 @@ python -m pytest tests/test_phase6_xss_verification.py -v
 
 The browser tests use only controlled loopback fixtures. They require the pinned Playwright package and installed Chromium runtime. On Linux containers without user-namespace support, Chromium's default `chromium_sandbox=True` fails to launch and Phase 6 reports `outcome="BLOCKED"` with `failure_category="browser_unavailable"` (distinct from `verification_blocked` and `not_verified`).
 
-The suite covers Core lifecycle behavior, adapter contracts, scope enforcement, request safety and TLS, budget accounting, detector behavior, reporting, and controlled localhost integration through the real Phase 3 Request Engine. The Phase 5 validation run passed 51 focused Phase 5 tests and 294 total tests on Windows Python 3.10.11; compileall also passed. See the audit reports for baseline and Phase 5 details.
+The suite covers Core lifecycle behavior, adapter contracts, scope enforcement, request safety and TLS, budget accounting, detector behavior, Phase 5 safe SQLi verification, Phase 6 isolated Chromium reflected-XSS verification, Phases 7-25 asset intelligence, model routing, planner/workers, authz, extended verifiers, retest, SARIF, labs, mission control, browser intelligence, multi-identity authorization, multi-model orchestration and competitive benchmarks, the FastAPI web-platform API, and the AI layer (hardening, crawler/CLI, SAST/SCA, Classical ML triage, hybrid RAG, knowledge updates, LLM providers and ML->RAG pipeline) — **452 tests total**. On Windows with the pinned Chromium runtime, the merged integration suite completed with `452 passed` (1 deprecation warning from FastAPI/OpenTelemetry). `compileall` passed. Frontend: `npm test` 4 passed and `npm run build` succeeded (chunk-size warning only).
 
 ## Security and safety design
 
@@ -327,11 +378,19 @@ The suite covers Core lifecycle behavior, adapter contracts, scope enforcement, 
 - SSRF requires an owned allowlisted callback receiver and bounded interaction wait before controlled verification.
 - LFI requires a test-owned temporary sentinel file and verification limited to that fixture.
 - Command Injection requires a controlled fixture with a bounded deterministic signal; arbitrary commands are not sent.
-- Sprint 2 exposes a CLI, bounded same-origin crawler, WAF/fingerprint observation, SQLi/XSS verification for GET query inputs, and JSON/CSV reports. Sprint 3 adds offline Python SAST and local-advisory SCA on the unified lifecycle. Sprint 4 adds optional advisory classical-ML triage and Sprint 4.1 replaces its artifact with a merged-corpus model (389,643 labeled records after dedup); its false-positive model remains experimental and lab-trained, not production evidence. Sprint 5 adds direct knowledge lookup, local hybrid RAG, validated report generation, and a JSON API, but no dashboard/frontend. Sprint 5.1 connects advisory ML to RAG retrieval and adds incremental official-feed knowledge updates with atomic publish/rollback. Authenticated scanning, POST verification, active SSRF/LFI/command-injection verification, multi-language SAST, and full cross-file taint analysis remain future work.
+- Sprint 2 exposes a CLI, bounded same-origin crawler, WAF/fingerprint observation, SQLi/XSS verification for GET query inputs, and JSON/CSV reports. Sprint 3 adds offline Python SAST and local-advisory SCA on the unified lifecycle. Sprint 4 adds optional advisory classical-ML triage and Sprint 4.1 replaces its artifact with a merged-corpus model (389,643 labeled records after dedup); its false-positive model remains experimental and lab-trained, not production evidence. Sprint 5 adds direct knowledge lookup, local hybrid RAG, validated report generation, and a JSON API. Sprint 5.1 connects advisory ML to RAG retrieval and adds incremental official-feed knowledge updates with atomic publish/rollback. Hamza Phases 7-25 add authenticated scanning, lab-gated SSRF/LFI/command-injection verification, mission orchestration, multi-model orchestration, competitive benchmarking, and the web platform. Multi-language SAST and full cross-file taint analysis remain future work.
+- **Validation status taxonomy:**
+  - *Implemented & unit/fixture-verified:* Phases 0–25 (Core, Scope, RequestEngine, SQLi, XSS, CMDi, Exposure, Authz, Mission Controller, Browser/HAR Intelligence, Multi-Model Orchestration, Benchmark Platform).
+  - *Tested with mocks:* Multi-model specialist routing (Phase 24), `ModelRouter` provider protocols & failover (Phase 8), and Mode A–D benchmark runners (Phase 25). Live external AI providers and restricted Mythos-class models are **not configured / unavailable** on this host.
+  - *Tested against real Docker applications:* 11 Phase 18 Docker E2E runs (`artifacts/phase18/`), real-shell `ailook-cmdi-fixture`, Nuclei `v3.11.1` observations, Trivy `0.77.0` image scan, WAF rule `990103`, and manual crAPI A/B checks.
+  - *Not yet validated / planned:* GitHub Actions CI (`0` remote workflows configured) and external `ARTEX` / Mythos-class benchmark runs (`UNAVAILABLE`). The web operator dashboard UI is implemented under `website/` with the FastAPI backend under `api/`; see `docs/web-platform-architecture.md` for its honesty matrix.
+- SQLi verification supports conservative numeric and bare single-quoted string input grammars and Boolean controls; unsupported grammars fail closed to `SKIPPED`/`INCONCLUSIVE`.
+- Active `COMMAND_INJECTION`, `SSRF`, `LOCAL_FILE_INCLUSION`, and `PATH_TRAVERSAL` checks remain hard-gated to loopback targets with explicit lab flags (`--enable-lab-fixtures`).
+- `SESSION_MANAGEMENT_WEAKNESS` cookie-flag checks and `WEAK_TLS_CONFIGURATION` downgrade probes remain `BLOCKED_BY_DESIGN` to keep protected `request.py` unchanged.
 
 ## Roadmap
 
-**Phases 5 and 6 — Safe SQLi Verification and Safe Reflected XSS Verification** are accepted. Later phases remain provisional until separately defined.
+Phases **0–25** are delivered sequentially via PRs #2–#24. See [`docs/adapter2-roadmap.md`](docs/adapter2-roadmap.md), [`docs/ai-look-strategic-architecture.md`](docs/ai-look-strategic-architecture.md), and [`docs/ai-look-competitive-positioning.md`](docs/ai-look-competitive-positioning.md).
 
 ## Contribution and license
 

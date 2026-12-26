@@ -19,6 +19,12 @@ htmlcov/
 .vscode/
 .idea/
 
+# Phase 18 local lab sessions / generated scan artifacts (never commit)
+*.session.json
+artifacts/
+lab/.env.*
+.pytest_tmp/
+
 # Local databases, logs, and generated scan reports
 *.db
 *.sqlite
@@ -42,3 +48,12 @@ data/rag-index.json
 data/rag-index.json.*
 *.tar.gz
 *.zip
+report_scan-*.json
+report_retest-*.json
+
+# Web platform build/runtime caches
+website/node_modules/
+website/dist/
+.npm-cache/
+.tmp/
+website/*.tsbuildinfo

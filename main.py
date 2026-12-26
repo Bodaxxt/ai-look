@@ -25,6 +25,42 @@ def configure_logging(level_name: str) -> None:
     )
 
 
+
+_ADAPTER2_COMMANDS = frozenset({"assess", "retest", "mission"})
+
+
+def _adapter2_argv(argv: Optional[Sequence[str]]) -> Optional[list[str]]:
+    """Return Adapter-2 CLI argv when a Hamza Phase 17+ command is requested.
+
+    The unified entry point keeps Abdallah's Sprint 1.1-5.2 commands in this
+    module and delegates Hamza's scope-required assess/retest/mission commands
+    to adapters.adapter2.cli, so neither CLI surface is lost in the merge.
+    A leading global --config pair is consumed here because Adapter-2 commands
+    define their own --config option where applicable.
+    """
+    if argv is None:
+        return None
+    args = list(argv)
+    index = 0
+    while index < len(args):
+        token = args[index]
+        if token == "--config" and index + 1 < len(args):
+            index += 2
+            continue
+        if token.startswith("--config="):
+            index += 1
+            continue
+        break
+    if index < len(args) and args[index] in _ADAPTER2_COMMANDS:
+        return args[index:]
+    return None
+
+
+def _run_adapter2(argv: Sequence[str]) -> int:
+    from adapters.adapter2.cli import cli_main
+
+    return int(cli_main(list(argv)))
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ai-look",
@@ -246,7 +282,7 @@ def build_parser() -> argparse.ArgumentParser:
     knowledge_rollback.add_argument("--index", help="RAG index path")
     knowledge_rollback.add_argument("--update-dir", help="Local update state/document directory")
 
-    serve = subparsers.add_parser("serve", help="Serve local JSON API (no frontend/dashboard)")
+    serve = subparsers.add_parser("serve", help="Serve local JSON API (dashboard served by api.server)")
     serve.add_argument("--host")
     serve.add_argument("--port", type=int)
     serve.add_argument("--index", help="RAG index path")
@@ -332,7 +368,15 @@ def _write_json(path, payload) -> None:
 
 
 async def _run(args: argparse.Namespace) -> int:
-    settings = load_settings(args.config)
+    config_path = Path(args.config)
+    if not config_path.is_file() and config_path == Path("config.yaml"):
+        # Zero-arg / installed entry point: fall back to the config shipped
+        # beside main.py when the caller runs from another directory. An
+        # explicitly named missing config still fails closed below.
+        bundled = Path(__file__).resolve().parent / "config.yaml"
+        if bundled.is_file():
+            config_path = bundled
+    settings = load_settings(config_path)
     if getattr(args, "ml", False):
         settings.ml.enabled = True
     if getattr(args, "ml_model", None):
@@ -720,8 +764,9 @@ async def _run(args: argparse.Namespace) -> int:
     await pipeline.db_manager.connect()
     try:
         print(
-            f"{settings.app.name} ({settings.app.environment}) core initialized. "
+            f"{settings.app.name} core initialized ({settings.app.environment}). "
             "Use `python main.py scan <target> --authorized`, "
+            "`python main.py assess --scope-file <path> --target <url> --project-id <id>`, "
             "`python main.py scan-code <path>`, or `python main.py benchmark`."
         )
     finally:
@@ -733,6 +778,9 @@ async def main(
     config_path: str | Path = "config.yaml",
     argv: Optional[Sequence[str]] = None,
 ) -> int:
+    adapter2_argv = _adapter2_argv(argv)
+    if adapter2_argv is not None:
+        return _run_adapter2(adapter2_argv)
     if argv is None:
         args = build_parser().parse_args(["--config", str(config_path)])
     else:
@@ -744,6 +792,9 @@ def cli(argv: Optional[Sequence[str]] = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
+    adapter2_argv = _adapter2_argv(argv if argv is not None else sys.argv[1:])
+    if adapter2_argv is not None:
+        return _run_adapter2(adapter2_argv)
     args = build_parser().parse_args(argv)
     try:
         return asyncio.run(_run(args))
@@ -753,6 +804,7 @@ def cli(argv: Optional[Sequence[str]] = None) -> int:
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+
 
 
 if __name__ == "__main__":

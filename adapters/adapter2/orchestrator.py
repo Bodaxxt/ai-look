@@ -2,14 +2,38 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from core_engine import Finding, FindingStatus, ObservationStatus, Severity
 
+from .assets import (
+    AssetInventory,
+    AssetRecord,
+    AssetScopeStatus,
+    DiscoverySource,
+    SurfaceDiscoveryResult,
+    TargetSurfaceDiscoveryAdapter,
+)
+from .cmd import CommandInjectionDetector
+from .cmd_verification import (
+    CommandInjectionVerificationOutcome,
+    CommandInjectionVerificationReport,
+    CommandInjectionVerifier,
+)
 from .coverage import CoverageCollector
+from .taxonomy import is_cmdi_finding_type
 from .framework import AdapterScanResult, DetectionCandidate, aggregate_coverage
+from .ledger import (
+    EdgeRelation,
+    ExplorationLedger,
+    GoalStatus,
+    HypothesisStatus,
+    IntentStatus,
+    LedgerNode,
+)
 from .models import AdapterContext, CoverageRecord, TestOutcome
 from .redaction import redact_url, sanitize_snippet
+from .session import AssessmentLedgerStore, AssessmentSession
 from .sqli import SQLiDetector
 from .sqli_verification import (
     SQLiVerificationOutcome,
@@ -20,6 +44,7 @@ from .sqli_verification import (
     is_sqli_finding_type,
     is_supported_parameter_name,
 )
+from .verification import VerificationOutcome, VerificationReport
 from .xss import XSSDetector
 from .xss_verification import (
     XSSVerificationOutcome,
@@ -42,6 +67,9 @@ class AssessmentResult:
     coverage_outcome: TestOutcome = TestOutcome.SKIPPED
     reason: str = ""
     xss_verification_reports: List[XSSVerificationReport] = field(default_factory=list)
+    generic_verification_reports: List[VerificationReport] = field(default_factory=list)
+    assets: List[AssetRecord] = field(default_factory=list)
+    exploration_ledger: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def evidence_count(self) -> int:
@@ -54,7 +82,16 @@ class AssessmentResult:
 class AssessmentOrchestrator:
     """Accumulate adapter observations and send only Core Findings to Core."""
 
-    def __init__(self, context: AdapterContext, findings_pipeline, reporter=None, *, browser_disable_sandbox_for_dev=None):
+    def __init__(
+        self,
+        context: AdapterContext,
+        findings_pipeline,
+        reporter=None,
+        *,
+        session: Optional[AssessmentSession] = None,
+        ledger_store: Optional[AssessmentLedgerStore] = None,
+        browser_disable_sandbox_for_dev=None,
+    ):
         if not isinstance(context.coverage, CoverageCollector):
             raise TypeError("AssessmentOrchestrator requires the shared CoverageCollector")
         if context.coverage.scan_id != context.scan_id:
@@ -73,13 +110,202 @@ class AssessmentOrchestrator:
         self.browser_disable_sandbox_for_dev = bool(browser_disable_sandbox_for_dev)
         self.pipeline = findings_pipeline
         self.reporter = reporter
+        self.session = session or AssessmentSession.from_context(context)
+        self.ledger_store = ledger_store
         self._raw_findings: Dict[str, Finding] = {}
         self._candidates: Dict[Tuple[str, str, str, str, str], DetectionCandidate] = {}
         self._verification_reports: Dict[str, SQLiVerificationReport] = {}
         self._xss_verification_reports: Dict[str, XSSVerificationReport] = {}
+        self._generic_verification_reports: Dict[str, VerificationReport] = {}
         self._outcomes: List[TestOutcome] = []
         self._reasons: List[str] = []
         self._finalized = False
+
+    @property
+    def asset_inventory(self) -> AssetInventory:
+        return self.session.assets
+
+    @property
+    def ledger(self) -> ExplorationLedger:
+        return self.session.ledger
+
+
+    def _transition_hypothesis(self, hypothesis_id, new_status, **kwargs):
+        """Transition a ledger hypothesis without downgrading proven work.
+
+        Abdallah's crawler may call assess_xss/assess_sqli repeatedly for
+        different pages/parameters sharing one hypothesis. Once deterministic
+        proof has marked it PROVEN, a later inconclusive parameter must not
+        crash the scan or erase that proof; the ledger's own guard remains
+        intact for direct callers.
+        """
+        node = self.ledger.get_node(hypothesis_id)
+        if node is not None and str(node.status) == HypothesisStatus.PROVEN.value:
+            if new_status != HypothesisStatus.PROVEN:
+                return node
+        return self.ledger.transition_hypothesis(hypothesis_id, new_status, **kwargs)
+
+    def _register_asset_anchor(
+        self,
+        target_url: str,
+        *,
+        method: str = "GET",
+        parameter: str = "",
+        parameter_location: str = "QUERY",
+        pinned_ip: Optional[str] = None,
+        discovery_source: DiscoverySource = DiscoverySource.ADAPTER_OBSERVATION,
+        provenance: str = "",
+    ) -> Tuple[Optional[str], List[str]]:
+        try:
+            if parameter:
+                rec = self.asset_inventory.register_parameter(
+                    target_url,
+                    parameter,
+                    method=method,
+                    parameter_location=parameter_location,
+                    discovery_source=discovery_source,
+                    provenance=provenance,
+                    pinned_ip=pinned_ip,
+                )
+            else:
+                rec = self.asset_inventory.register_url_hierarchy(
+                    target_url,
+                    method=method,
+                    discovery_source=discovery_source,
+                    provenance=provenance,
+                    pinned_ip=pinned_ip,
+                )
+        except ValueError:
+            return None, []
+        return rec.asset_id, [rec.asset_id]
+
+    def _attach_coverage_to_asset(
+        self,
+        asset_id: Optional[str],
+        *,
+        method: str,
+        target: str,
+        finding_type: str,
+        parameter: str,
+    ) -> None:
+        if not asset_id or self.context.dedup_engine is None:
+            return
+        fp = self.context.dedup_engine.fingerprint_for(method, target, finding_type, parameter)
+        self.asset_inventory.attach_coverage_fingerprint(asset_id, fp)
+
+    def _extract_pinned_ip_from_candidate(self, candidate: DetectionCandidate) -> Optional[str]:
+        for item in candidate.evidence:
+            if getattr(item, "pinned_ip", None):
+                return item.pinned_ip
+        return None
+
+    async def discover_surface(
+        self,
+        adapter: TargetSurfaceDiscoveryAdapter,
+        seed_urls: Optional[Sequence[str]] = None,
+    ) -> SurfaceDiscoveryResult:
+        """Run bounded, scope-enforced surface discovery into AssetInventory & ledger."""
+        if self._finalized:
+            raise RuntimeError("assessment has already been finalized")
+        if not isinstance(adapter, TargetSurfaceDiscoveryAdapter):
+            raise TypeError("adapter must be a TargetSurfaceDiscoveryAdapter")
+        if adapter.request_engine is not self.context.request_engine:
+            raise ValueError("discovery adapter must reuse the assessment RequestEngine")
+        if adapter.scope_engine is not self.context.scope_engine:
+            raise ValueError("discovery adapter must reuse the assessment ScopeEngine")
+        if self.context.budget_manager is None or adapter.budget_manager is not self.context.budget_manager:
+            raise ValueError("discovery adapter must reuse the assessment BudgetManager")
+        if adapter.scan_id != self.context.scan_id:
+            raise ValueError("discovery adapter scan_id must match the assessment")
+
+        urls = list(seed_urls) if seed_urls is not None else [self.context.target_url]
+        authorized_seed_ids: List[str] = []
+        for url in urls:
+            asset_id, _ = self._register_asset_anchor(
+                url, method="GET", discovery_source=DiscoverySource.TARGET_SEED,
+                provenance="surface discovery seed",
+            )
+            if asset_id:
+                rec = self.asset_inventory.get(asset_id)
+                if rec is not None and rec.scope_status == AssetScopeStatus.AUTHORIZED:
+                    authorized_seed_ids.append(asset_id)
+
+        intent_node: Optional[LedgerNode] = None
+        claim_token = ""
+        worker_id = "surface-discovery"
+        if authorized_seed_ids:
+            intent_node = self.ledger.create_intent(
+                title="Bounded surface discovery",
+                rationale="Fetch authorized seed URLs and extract endpoints, forms, parameters, and auth surfaces",
+                capability="surface_discovery.discover",
+                asset_ids=authorized_seed_ids,
+                parent_node_id=self.session.root_goal_id,
+                budget_cost_estimate=len(urls),
+            )
+            intent_node, claim_token = self.ledger.claim_intent(intent_node.node_id, worker_id)
+            self.ledger.start_intent(intent_node.node_id, worker_id, claim_token)
+
+        discovery_result = await adapter.discover(urls, self.asset_inventory)
+        self._outcomes.append(discovery_result.coverage_outcome)
+        if discovery_result.reason:
+            self._reasons.append(f"SURFACE_DISCOVERY: {discovery_result.reason}")
+
+        obs_anchors = authorized_seed_ids or (
+            [self.session.target_endpoint_asset_id] if self.session.target_endpoint_asset_id else []
+        )
+        self.ledger.record_observation(
+            title="Surface discovery completed",
+            summary=discovery_result.reason,
+            source="TargetSurfaceDiscoveryAdapter",
+            asset_ids=obs_anchors,
+            intent_id=intent_node.node_id if intent_node else None,
+            payload={
+                "requests_sent": discovery_result.requests_sent,
+                "discovered_count": len(discovery_result.discovered_asset_ids),
+                "out_of_scope_count": len(discovery_result.out_of_scope_urls_seen),
+            },
+        )
+        if intent_node is not None:
+            if discovery_result.coverage_outcome == TestOutcome.ERROR:
+                self.ledger.fail_intent(
+                    intent_node.node_id, worker_id, claim_token,
+                    status=IntentStatus.FAILED,
+                    reason=discovery_result.reason,
+                    budget_spent=discovery_result.requests_sent,
+                )
+            elif discovery_result.coverage_outcome == TestOutcome.BLOCKED:
+                self.ledger.fail_intent(
+                    intent_node.node_id, worker_id, claim_token,
+                    status=IntentStatus.BLOCKED,
+                    reason=discovery_result.reason,
+                    budget_spent=discovery_result.requests_sent,
+                )
+            else:
+                self.ledger.complete_intent(
+                    intent_node.node_id, worker_id, claim_token,
+                    budget_spent=discovery_result.requests_sent,
+                    summary=discovery_result.reason,
+                )
+        self.context.coverage.record(
+            input_id="surface",
+            test_family="SURFACE_DISCOVERY",
+            outcome=discovery_result.coverage_outcome,
+            target=self.context.target_url,
+            finding_type="SURFACE_DISCOVERY",
+            parameter="",
+            method="GET",
+            parameter_location="PATH",
+            evidence=[discovery_result.reason] if discovery_result.reason else [],
+            reason=discovery_result.reason,
+        )
+        self._attach_coverage_to_asset(
+            self.session.target_endpoint_asset_id,
+            method="GET",
+            target=self.context.target_url,
+            finding_type="SURFACE_DISCOVERY",
+            parameter="",
+        )
+        return discovery_result
 
     def add_result(
         self,
@@ -127,10 +353,39 @@ class AssessmentOrchestrator:
                 raise ValueError(
                     "XSS Findings must be promoted by assess_xss after a matching VERIFIED report"
                 )
+            if is_cmdi_finding_type(finding.type):
+                raise ValueError(
+                    "COMMAND_INJECTION Findings must be promoted by assess_cmdi after a matching CONFIRMED report"
+                )
             fingerprint = self.context.dedup_engine.generate_fingerprint(finding)
             finding.fingerprint = fingerprint
             self._raw_findings.setdefault(fingerprint, finding)
-            identities.add((finding.type, finding.target, finding.parameter, finding.method or method))
+            f_method = finding.method or method
+            identities.add((finding.type, finding.target, finding.parameter, f_method))
+            asset_id, anchors = self._register_asset_anchor(
+                finding.target, method=f_method, parameter=finding.parameter,
+                parameter_location=parameter_location,
+                provenance=f"{adapter_name} confirmed finding",
+            )
+            self._attach_coverage_to_asset(
+                asset_id, method=f_method, target=finding.target,
+                finding_type=finding.type, parameter=finding.parameter,
+            )
+            _art, ev_node = self.ledger.record_evidence(
+                kind="ADAPTER_FINDING_EVIDENCE",
+                summary="; ".join(finding.evidence[:4]) or result.reason or finding.type,
+                source=finding.source or adapter_name,
+                is_deterministic_proof=True,
+                asset_ids=anchors,
+                finding_fingerprint=fingerprint,
+                request_method=f_method,
+                request_url=finding.target,
+            )
+            self.ledger.record_confirmed_finding(
+                finding,
+                asset_ids=anchors,
+                proof_evidence_node_id=ev_node.node_id,
+            )
 
         for candidate in result.candidates:
             if not isinstance(candidate, DetectionCandidate):
@@ -145,6 +400,47 @@ class AssessmentOrchestrator:
             candidate = self._store_candidate(candidate)
             identities.add((candidate.finding_type, candidate.target,
                             candidate.parameter, candidate.method))
+            asset_id, anchors = self._register_asset_anchor(
+                candidate.target, method=candidate.method, parameter=candidate.parameter,
+                parameter_location=parameter_location,
+                pinned_ip=self._extract_pinned_ip_from_candidate(candidate),
+                provenance=f"{adapter_name} candidate",
+            )
+            if anchors:
+                hyp_node = self.ledger.create_hypothesis(
+                    title=f"{candidate.finding_type} on {candidate.parameter or candidate.target}",
+                    rationale=candidate.reason,
+                    vuln_class=candidate.finding_type,
+                    asset_ids=anchors,
+                    parameter=candidate.parameter,
+                    method=candidate.method,
+                    parent_node_id=self.session.root_goal_id,
+                    confidence=candidate.confidence,
+                )
+                ev_node_ids: List[str] = []
+                if candidate.evidence:
+                    first_ev = candidate.evidence[0]
+                    _art, ev_node = self.ledger.record_evidence(
+                        kind="CANDIDATE_SIGNAL",
+                        summary=f"{first_ev.matched_signature}: {first_ev.response_body_snippet}",
+                        source=adapter_name,
+                        is_deterministic_proof=False,
+                        asset_ids=anchors,
+                        hypothesis_id=hyp_node.node_id,
+                        candidate_fingerprint_value=candidate_fingerprint(candidate),
+                        request_method=first_ev.request_method,
+                        request_url=first_ev.request_url,
+                        response_status=first_ev.response_status,
+                        matched_signature=first_ev.matched_signature,
+                        elapsed_ms=first_ev.elapsed_ms,
+                    )
+                    ev_node_ids.append(ev_node.node_id)
+                self.ledger.record_candidate(
+                    candidate,
+                    asset_ids=anchors,
+                    hypothesis_id=hyp_node.node_id,
+                    evidence_node_ids=ev_node_ids,
+                )
 
         if not identities:
             identities.add((finding_type or adapter_name.upper(), destination, parameter, method))
@@ -160,6 +456,15 @@ class AssessmentOrchestrator:
                 parameter_location=parameter_location,
                 evidence=[result.reason] if result.reason else [],
                 reason=result.reason,
+            )
+            cov_asset_id, _ = self._register_asset_anchor(
+                item_target, method=item_method, parameter=item_parameter,
+                parameter_location=parameter_location,
+                provenance=f"{adapter_name} coverage",
+            )
+            self._attach_coverage_to_asset(
+                cov_asset_id, method=item_method, target=item_target,
+                finding_type=type_name, parameter=item_parameter,
             )
 
     @staticmethod
@@ -379,6 +684,55 @@ class AssessmentOrchestrator:
 
                 stored_candidate = self._store_candidate(candidate)
                 candidate_id = candidate_fingerprint(stored_candidate)
+                asset_id, anchors = self._register_asset_anchor(
+                    self.context.target_url,
+                    method="GET",
+                    parameter=parameter,
+                    parameter_location="QUERY",
+                    pinned_ip=self._extract_pinned_ip_from_candidate(stored_candidate),
+                    provenance="assess_sqli parameter",
+                )
+                self._attach_coverage_to_asset(
+                    asset_id, method="GET", target=self.context.target_url,
+                    finding_type="SQL_INJECTION", parameter=parameter,
+                )
+                hyp_node = None
+                cand_node = None
+                if anchors:
+                    hyp_node = self.ledger.create_hypothesis(
+                        title=f"SQL_INJECTION on {parameter}",
+                        rationale=stored_candidate.reason,
+                        vuln_class="SQL_INJECTION",
+                        asset_ids=anchors,
+                        parameter=parameter,
+                        method="GET",
+                        parent_node_id=self.session.root_goal_id,
+                        confidence=stored_candidate.confidence,
+                    )
+                    det_ev_node_ids: List[str] = []
+                    if stored_candidate.evidence:
+                        first_ev = stored_candidate.evidence[0]
+                        _det_art, det_ev_node = self.ledger.record_evidence(
+                            kind="SQLI_CANDIDATE_SIGNAL",
+                            summary=f"{first_ev.matched_signature}: {first_ev.response_body_snippet}",
+                            source="SQLiDetector",
+                            is_deterministic_proof=False,
+                            asset_ids=anchors,
+                            hypothesis_id=hyp_node.node_id,
+                            candidate_fingerprint_value=candidate_id,
+                            request_method=first_ev.request_method,
+                            request_url=first_ev.request_url,
+                            response_status=first_ev.response_status,
+                            matched_signature=first_ev.matched_signature,
+                            elapsed_ms=first_ev.elapsed_ms,
+                        )
+                        det_ev_node_ids.append(det_ev_node.node_id)
+                    cand_node = self.ledger.record_candidate(
+                        stored_candidate,
+                        asset_ids=anchors,
+                        hypothesis_id=hyp_node.node_id,
+                        evidence_node_ids=det_ev_node_ids,
+                    )
                 prior_report = self._verification_reports.get(candidate_id)
                 if prior_report is not None:
                     report = prior_report
@@ -388,9 +742,36 @@ class AssessmentOrchestrator:
                         outcome=TestOutcome.INCONCLUSIVE,
                         reason="SQLi detection produced an unverified candidate",
                         family="SQLI_DETECTION",
-                    target_url=target_url)
+                    target_url=target_url,
+                    )
+                    intent_node = None
+                    claim_token = ""
+                    if anchors and self.asset_inventory.get(anchors[0]).scope_status == AssetScopeStatus.AUTHORIZED:
+                        intent_node = self.ledger.create_intent(
+                            title=f"Verify SQLi candidate on {parameter}",
+                            rationale="Execute repeated interleaved Boolean differential verification",
+                            capability="sqli_verification.verify",
+                            asset_ids=anchors,
+                            parent_node_id=hyp_node.node_id if hyp_node else self.session.root_goal_id,
+                            hypothesis_id=hyp_node.node_id if hyp_node else None,
+                            budget_cost_estimate=9,
+                        )
+                        intent_node, claim_token = self.ledger.claim_intent(intent_node.node_id, "sqli-verifier")
+                        self.ledger.start_intent(intent_node.node_id, "sqli-verifier", claim_token)
                     report = await verifier.verify(stored_candidate, original_value)
                     self._verification_reports[candidate_id] = report
+                    if intent_node is not None:
+                        if report.outcome == SQLiVerificationOutcome.ERROR:
+                            self.ledger.fail_intent(
+                                intent_node.node_id, "sqli-verifier", claim_token,
+                                status=IntentStatus.FAILED, reason=report.reason,
+                                budget_spent=report.request_count,
+                            )
+                        else:
+                            self.ledger.complete_intent(
+                                intent_node.node_id, "sqli-verifier", claim_token,
+                                budget_spent=report.request_count, summary=report.reason,
+                            )
                 new_reports.append(report)
                 self._reasons.append(f"SQLI {parameter}: {report.reason}")
 
@@ -401,9 +782,72 @@ class AssessmentOrchestrator:
                         raise RuntimeError("verified candidate identity changed before promotion")
                     del self._candidates[key]
                     finding = self._finding_from_verified_candidate(stored_candidate, report)
+                    finding.fingerprint = self.context.dedup_engine.generate_fingerprint(finding)
                     self._raw_findings.setdefault(finding.fingerprint, finding)
+                    if anchors:
+                        _art, proof_ev_node = self.ledger.record_evidence(
+                            kind="SQLI_BOOLEAN_VERIFICATION",
+                            summary=report.reason,
+                            source="SQLiVerifier",
+                            is_deterministic_proof=True,
+                            asset_ids=anchors,
+                            hypothesis_id=hyp_node.node_id if hyp_node else None,
+                            candidate_fingerprint_value=candidate_id,
+                            finding_fingerprint=finding.fingerprint,
+                            request_method="GET",
+                            request_url=stored_candidate.target,
+                            metadata={
+                                "strategy": report.strategy,
+                                "context": report.context or "",
+                                "request_count": report.request_count,
+                                "completed_repetitions": report.completed_repetitions,
+                            },
+                        )
+                        self.ledger.record_confirmed_finding(
+                            finding,
+                            asset_ids=anchors,
+                            proof_evidence_node_id=proof_ev_node.node_id,
+                            candidate_node_id=cand_node.node_id if cand_node else None,
+                            hypothesis_id=hyp_node.node_id if hyp_node else None,
+                        )
                     coverage_outcome = TestOutcome.PRESENT
                 else:
+                    if anchors and hyp_node is not None:
+                        _art, ver_ev_node = self.ledger.record_evidence(
+                            kind="SQLI_VERIFICATION_RESULT",
+                            summary=report.reason,
+                            source="SQLiVerifier",
+                            is_deterministic_proof=False,
+                            asset_ids=anchors,
+                            hypothesis_id=hyp_node.node_id,
+                            candidate_fingerprint_value=candidate_id,
+                            request_method="GET",
+                            request_url=stored_candidate.target,
+                            metadata={
+                                "outcome": report.outcome.value,
+                                "request_count": report.request_count,
+                            },
+                        )
+                        if report.outcome == SQLiVerificationOutcome.NOT_CONFIRMED:
+                            self._transition_hypothesis(
+                                hyp_node.node_id,
+                                HypothesisStatus.REJECTED,
+                                reason=report.reason,
+                                evidence_node_id=ver_ev_node.node_id,
+                            )
+                        elif report.outcome in (SQLiVerificationOutcome.INCONCLUSIVE, SQLiVerificationOutcome.ERROR):
+                            self._transition_hypothesis(
+                                hyp_node.node_id,
+                                HypothesisStatus.INCONCLUSIVE,
+                                reason=report.reason,
+                                evidence_node_id=ver_ev_node.node_id,
+                            )
+                        elif report.outcome == SQLiVerificationOutcome.NOT_TESTED:
+                            self._transition_hypothesis(
+                                hyp_node.node_id,
+                                HypothesisStatus.BLOCKED,
+                                reason=report.reason,
+                            )
                     coverage_outcome = {
                         SQLiVerificationOutcome.NOT_CONFIRMED: TestOutcome.ABSENT,
                         SQLiVerificationOutcome.INCONCLUSIVE: TestOutcome.INCONCLUSIVE,
@@ -618,14 +1062,95 @@ class AssessmentOrchestrator:
 
                 stored_candidate = self._store_candidate(candidate)
                 candidate_id = candidate_fingerprint(stored_candidate)
+                asset_id, anchors = self._register_asset_anchor(
+                    self.context.target_url,
+                    method="GET",
+                    parameter=parameter,
+                    parameter_location="QUERY",
+                    pinned_ip=self._extract_pinned_ip_from_candidate(stored_candidate),
+                    provenance="assess_xss parameter",
+                )
+                self._attach_coverage_to_asset(
+                    asset_id, method="GET", target=self.context.target_url,
+                    finding_type="XSS", parameter=parameter,
+                )
+                hyp_node = None
+                cand_node = None
+                if anchors:
+                    hyp_node = self.ledger.create_hypothesis(
+                        title=f"XSS on {parameter}",
+                        rationale=stored_candidate.reason,
+                        vuln_class="XSS",
+                        asset_ids=anchors,
+                        parameter=parameter,
+                        method="GET",
+                        parent_node_id=self.session.root_goal_id,
+                        confidence=stored_candidate.confidence,
+                    )
+                    det_ev_node_ids: List[str] = []
+                    if stored_candidate.evidence:
+                        first_ev = stored_candidate.evidence[0]
+                        _det_art, det_ev_node = self.ledger.record_evidence(
+                            kind="XSS_REFLECTION_SIGNAL",
+                            summary=f"{first_ev.matched_signature}: {first_ev.response_body_snippet}",
+                            source="XSSDetector",
+                            is_deterministic_proof=False,
+                            asset_ids=anchors,
+                            hypothesis_id=hyp_node.node_id,
+                            candidate_fingerprint_value=candidate_id,
+                            request_method=first_ev.request_method,
+                            request_url=first_ev.request_url,
+                            response_status=first_ev.response_status,
+                            matched_signature=first_ev.matched_signature,
+                            elapsed_ms=first_ev.elapsed_ms,
+                        )
+                        det_ev_node_ids.append(det_ev_node.node_id)
+                    cand_node = self.ledger.record_candidate(
+                        stored_candidate,
+                        asset_ids=anchors,
+                        hypothesis_id=hyp_node.node_id,
+                        evidence_node_ids=det_ev_node_ids,
+                    )
                 self._record_xss_coverage(
                     parameter=str(parameter), outcome=TestOutcome.INCONCLUSIVE,
                     reason="XSS detection produced an unverified inert-reflection candidate",
                     family="XSS_REFLECTION",
                 )
                 if prior_report is None:
+                    intent_node = None
+                    claim_token = ""
+                    if anchors and self.asset_inventory.get(anchors[0]).scope_status == AssetScopeStatus.AUTHORIZED:
+                        intent_node = self.ledger.create_intent(
+                            title=f"Verify reflected XSS candidate on {parameter}",
+                            rationale="Execute isolated Chromium proof token verification through RequestEngine",
+                            capability="xss_verification.verify",
+                            asset_ids=anchors,
+                            parent_node_id=hyp_node.node_id if hyp_node else self.session.root_goal_id,
+                            hypothesis_id=hyp_node.node_id if hyp_node else None,
+                            budget_cost_estimate=1,
+                        )
+                        intent_node, claim_token = self.ledger.claim_intent(intent_node.node_id, "xss-verifier")
+                        self.ledger.start_intent(intent_node.node_id, "xss-verifier", claim_token)
                     verifier = self._make_xss_verifier(detector)
                     report = await verifier.verify(stored_candidate)
+                    if intent_node is not None:
+                        if report.outcome == XSSVerificationOutcome.ERROR:
+                            self.ledger.fail_intent(
+                                intent_node.node_id, "xss-verifier", claim_token,
+                                status=IntentStatus.FAILED, reason=report.reason,
+                                budget_spent=report.budget_reservation_count,
+                            )
+                        elif report.outcome == XSSVerificationOutcome.BLOCKED:
+                            self.ledger.fail_intent(
+                                intent_node.node_id, "xss-verifier", claim_token,
+                                status=IntentStatus.BLOCKED, reason=report.reason,
+                                budget_spent=report.budget_reservation_count,
+                            )
+                        else:
+                            self.ledger.complete_intent(
+                                intent_node.node_id, "xss-verifier", claim_token,
+                                budget_spent=report.budget_reservation_count, summary=report.reason,
+                            )
                 else:
                     report = prior_report
                 if prior_report is None:
@@ -648,8 +1173,67 @@ class AssessmentOrchestrator:
                     finding = self._finding_from_verified_xss_candidate(stored_candidate, report)
                     finding.fingerprint = self.context.dedup_engine.generate_fingerprint(finding)
                     self._raw_findings.setdefault(finding.fingerprint, finding)
+                    if anchors:
+                        _art, proof_ev_node = self.ledger.record_evidence(
+                            kind="XSS_BROWSER_VERIFICATION",
+                            summary=report.reason,
+                            source="XSSVerifier",
+                            is_deterministic_proof=True,
+                            asset_ids=anchors,
+                            hypothesis_id=hyp_node.node_id if hyp_node else None,
+                            candidate_fingerprint_value=candidate_id,
+                            finding_fingerprint=finding.fingerprint,
+                            request_method="GET",
+                            request_url=stored_candidate.target,
+                            metadata={
+                                "proof_token_sha256": report.proof_token_sha256 or "",
+                                "request_count": report.request_count,
+                                "request_engine_exchange_count": report.request_engine_exchange_count,
+                                "budget_reservation_count": report.budget_reservation_count,
+                                "cleanup_completed": report.cleanup_completed,
+                            },
+                        )
+                        self.ledger.record_confirmed_finding(
+                            finding,
+                            asset_ids=anchors,
+                            proof_evidence_node_id=proof_ev_node.node_id,
+                            candidate_node_id=cand_node.node_id if cand_node else None,
+                            hypothesis_id=hyp_node.node_id if hyp_node else None,
+                        )
                     coverage_outcome = TestOutcome.PRESENT
                 else:
+                    if anchors and hyp_node is not None:
+                        _art, ver_ev_node = self.ledger.record_evidence(
+                            kind="XSS_VERIFICATION_RESULT",
+                            summary=report.reason,
+                            source="XSSVerifier",
+                            is_deterministic_proof=False,
+                            asset_ids=anchors,
+                            hypothesis_id=hyp_node.node_id,
+                            candidate_fingerprint_value=candidate_id,
+                            request_method="GET",
+                            request_url=stored_candidate.target,
+                            metadata={
+                                "outcome": report.outcome.value,
+                                "request_count": report.request_count,
+                                "cleanup_completed": report.cleanup_completed,
+                            },
+                        )
+                        if report.outcome == XSSVerificationOutcome.BLOCKED:
+                            self._transition_hypothesis(
+                                hyp_node.node_id,
+                                HypothesisStatus.BLOCKED,
+                                reason=report.reason,
+                                evidence_node_id=ver_ev_node.node_id,
+                            )
+                        else:
+                            # Phase 6 single-strategy non-verification is never REJECTED.
+                            self._transition_hypothesis(
+                                hyp_node.node_id,
+                                HypothesisStatus.INCONCLUSIVE,
+                                reason=report.reason,
+                                evidence_node_id=ver_ev_node.node_id,
+                            )
                     coverage_outcome = {
                         XSSVerificationOutcome.NOT_VERIFIED: TestOutcome.INCONCLUSIVE,
                         XSSVerificationOutcome.INCONCLUSIVE: TestOutcome.INCONCLUSIVE,
@@ -744,6 +1328,225 @@ class AssessmentOrchestrator:
             requires_human_review=True,
         )
 
+    def record_verification_report(
+        self,
+        report: VerificationReport,
+        *,
+        test_family: Optional[str] = None,
+    ) -> Optional[Finding]:
+        """Promote a generalized VerificationReport only on deterministic VERIFIED proof."""
+        if self._finalized:
+            raise RuntimeError("assessment has already been finalized")
+        if not isinstance(report, VerificationReport):
+            raise TypeError("report must be a VerificationReport")
+        family = test_family or report.finding_type.upper()
+        self._generic_verification_reports[report.finding_fingerprint] = report
+        self._reasons.append(f"{report.finding_type}: {report.reason}")
+
+        asset_id, anchors = self._register_asset_anchor(
+            report.target,
+            method=report.method,
+            parameter=report.parameter if report.parameter not in ("", "headers", "endpoint", "Origin", "response_json") else "",
+            provenance=f"{report.strategy} verification",
+        )
+        self._attach_coverage_to_asset(
+            asset_id,
+            method=report.method,
+            target=report.target,
+            finding_type=report.finding_type,
+            parameter=report.parameter,
+        )
+        hyp_node = None
+        if anchors:
+            hyp_node = self.ledger.create_hypothesis(
+                title=f"{report.finding_type} on {report.target}",
+                rationale=report.reason,
+                vuln_class=report.finding_type,
+                asset_ids=anchors,
+                parameter=report.parameter,
+                method=report.method,
+                parent_node_id=self.session.root_goal_id,
+                confidence=0.9 if report.outcome == VerificationOutcome.VERIFIED else 0.5,
+            )
+
+        if (
+            report.outcome == VerificationOutcome.VERIFIED
+            and report.is_deterministic_proof
+            and report.proof_sha256
+        ):
+            sev = Severity(report.severity.upper()) if report.severity.upper() in Severity.__members__ else Severity.MEDIUM
+            finding = Finding(
+                type=report.finding_type,
+                target=report.target,
+                parameter=report.parameter,
+                method=report.method.upper(),
+                severity=sev,
+                confidence=0.95,
+                source=report.strategy,
+                status=FindingStatus.OPEN,
+                observation_status=ObservationStatus.PRESENT,
+                cwe_id=report.cwe_id,
+                evidence=[report.reason, *report.evidence_summaries[:6]],
+                remediation=report.remediation or "Remediate the verified vulnerability.",
+                requires_human_review=True,
+            )
+            finding.fingerprint = self.context.dedup_engine.generate_fingerprint(finding)
+            self._raw_findings.setdefault(finding.fingerprint, finding)
+            if anchors and hyp_node is not None:
+                _art, proof_ev_node = self.ledger.record_evidence(
+                    kind=f"{report.finding_type}_VERIFICATION",
+                    summary=report.reason,
+                    source=report.strategy,
+                    is_deterministic_proof=True,
+                    asset_ids=anchors,
+                    hypothesis_id=hyp_node.node_id,
+                    candidate_fingerprint_value=report.candidate_fingerprint,
+                    finding_fingerprint=finding.fingerprint,
+                    request_method=report.method,
+                    request_url=report.target,
+                    metadata={"proof_sha256": report.proof_sha256, "request_count": report.request_count},
+                )
+                self.ledger.record_confirmed_finding(
+                    finding,
+                    asset_ids=anchors,
+                    proof_evidence_node_id=proof_ev_node.node_id,
+                    hypothesis_id=hyp_node.node_id,
+                )
+            coverage_outcome = TestOutcome.PRESENT
+            promoted: Optional[Finding] = finding
+        else:
+            promoted = None
+            if anchors and hyp_node is not None:
+                _art, ev_node = self.ledger.record_evidence(
+                    kind=f"{report.finding_type}_VERIFICATION_RESULT",
+                    summary=report.reason,
+                    source=report.strategy,
+                    is_deterministic_proof=False,
+                    asset_ids=anchors,
+                    hypothesis_id=hyp_node.node_id,
+                    candidate_fingerprint_value=report.candidate_fingerprint,
+                    request_method=report.method,
+                    request_url=report.target,
+                    metadata={"outcome": report.outcome.value, "request_count": report.request_count},
+                )
+                if report.outcome == VerificationOutcome.REJECTED:
+                    self._transition_hypothesis(
+                        hyp_node.node_id, HypothesisStatus.REJECTED,
+                        reason=report.reason, evidence_node_id=ev_node.node_id,
+                    )
+                elif report.outcome == VerificationOutcome.BLOCKED:
+                    self._transition_hypothesis(
+                        hyp_node.node_id, HypothesisStatus.BLOCKED,
+                        reason=report.reason, evidence_node_id=ev_node.node_id,
+                    )
+                else:
+                    self._transition_hypothesis(
+                        hyp_node.node_id, HypothesisStatus.INCONCLUSIVE,
+                        reason=report.reason, evidence_node_id=ev_node.node_id,
+                    )
+            coverage_outcome = {
+                VerificationOutcome.REJECTED: TestOutcome.ABSENT,
+                VerificationOutcome.BLOCKED: TestOutcome.BLOCKED,
+                VerificationOutcome.ERROR: TestOutcome.ERROR,
+                VerificationOutcome.INCONCLUSIVE: TestOutcome.INCONCLUSIVE,
+                VerificationOutcome.VERIFIED: TestOutcome.INCONCLUSIVE,
+            }[report.outcome]
+
+        self.context.coverage.record(
+            input_id=report.parameter or report.finding_type,
+            test_family=family,
+            outcome=coverage_outcome,
+            target=report.target,
+            finding_type=report.finding_type,
+            parameter=report.parameter,
+            method=report.method,
+            parameter_location="QUERY",
+            evidence=[report.reason] if report.reason else [],
+            reason=report.reason,
+        )
+        self._outcomes.append(coverage_outcome)
+        return promoted
+
+    async def assess_cmdi(
+        self,
+        detector: CommandInjectionDetector,
+        parameters: Mapping[str, str],
+        *,
+        target_url: Optional[str] = None,
+        parameter_location: str = "QUERY",
+        method: str = "GET",
+    ) -> List[CommandInjectionVerificationReport]:
+        """Run safe split-nonce CMDi screening, independent 2-round verification, and promotion."""
+        if self._finalized:
+            raise RuntimeError("assessment has already been finalized")
+        if not isinstance(detector, CommandInjectionDetector):
+            raise TypeError("detector must be a CommandInjectionDetector")
+        if detector.request_engine is not self.context.request_engine:
+            raise ValueError("CMDi detector must reuse the assessment RequestEngine")
+        if detector.scope_engine is not self.context.scope_engine:
+            raise ValueError("CMDi detector must reuse the assessment ScopeEngine")
+        if self.context.budget_manager is None or detector.budget_manager is not self.context.budget_manager:
+            raise ValueError("CMDi detector must reuse the assessment BudgetManager")
+        if detector.scan_id != self.context.scan_id:
+            raise ValueError("CMDi detector scan_id must match the assessment")
+
+        dest = target_url or self.context.target_url
+        verifier = CommandInjectionVerifier(
+            detector.request_engine,
+            detector.scope_engine,
+            budget_manager=detector.budget_manager,
+            scan_id=detector.scan_id,
+            allow_lab_cmdi=detector.allow_lab_cmdi,
+            max_concurrent_requests=detector.max_concurrent_requests,
+        )
+        reports: List[CommandInjectionVerificationReport] = []
+
+        for parameter, original_value in parameters.items():
+            scan_res, delim_kind = await detector.scan_parameter_safe(
+                dest, parameter, original_value,
+                parameter_location=parameter_location, method=method,
+            )
+            if scan_res.findings:
+                raise ValueError("CommandInjectionDetector must return candidates, never confirmed Findings")
+            if not scan_res.candidates:
+                self.context.coverage.record(
+                    input_id=str(parameter),
+                    test_family="COMMAND_INJECTION",
+                    outcome=scan_res.coverage_outcome,
+                    target=redact_url(dest),
+                    finding_type="COMMAND_INJECTION",
+                    parameter=str(parameter),
+                    method="GET" if parameter_location.upper() == "QUERY" else ("POST" if method.upper() == "GET" else method.upper()),
+                    parameter_location=parameter_location.upper(),
+                    evidence=[scan_res.reason] if scan_res.reason else [],
+                    reason=scan_res.reason,
+                )
+                self._outcomes.append(scan_res.coverage_outcome)
+                continue
+
+            for cand in scan_res.candidates:
+                stored = self._store_candidate(cand)
+                cid = candidate_fingerprint(stored)
+                ver_report = await verifier.verify(
+                    stored, original_value,
+                    parameter_location=parameter_location,
+                    delimiter_kind=delim_kind or "semicolon",
+                )
+                reports.append(ver_report)
+                if ver_report.outcome == CommandInjectionVerificationOutcome.CONFIRMED:
+                    key = self._candidate_key(stored)
+                    self._candidates.pop(key, None)
+                    self.record_verification_report(
+                        ver_report.to_verification_report(),
+                        test_family="COMMAND_INJECTION",
+                    )
+                else:
+                    self.record_verification_report(
+                        ver_report.to_verification_report(),
+                        test_family="COMMAND_INJECTION",
+                    )
+        return reports
+
     async def finalize(self, report_path: Optional[str] = None) -> AssessmentResult:
         if self._finalized:
             raise RuntimeError("assessment has already been finalized")
@@ -757,6 +1560,22 @@ class AssessmentOrchestrator:
             raw_findings=list(self._raw_findings.values()),
         )
         outcome = aggregate_coverage(self._outcomes)
+        for finding in findings:
+            self.ledger.sync_finding_ref(finding, observed_at=self.context.scan_date)
+        if outcome == TestOutcome.BLOCKED:
+            goal_status = GoalStatus.BLOCKED
+        elif outcome in (TestOutcome.INCONCLUSIVE, TestOutcome.ERROR, TestOutcome.SKIPPED) or self._candidates:
+            goal_status = GoalStatus.PARTIAL
+        else:
+            goal_status = GoalStatus.SATISFIED
+        self.ledger.update_goal_status(
+            self.session.root_goal_id,
+            goal_status,
+            observed_at=self.context.scan_date,
+        )
+        self.ledger.verify_integrity()
+        if self.ledger_store is not None:
+            await self.ledger_store.save_session(self.session)
         assessment = AssessmentResult(
             project_id=self.context.project_id,
             scan_id=self.context.scan_id,
@@ -766,8 +1585,11 @@ class AssessmentOrchestrator:
             coverage_records=self.context.coverage.records(),
             verification_reports=list(self._verification_reports.values()),
             xss_verification_reports=list(self._xss_verification_reports.values()),
+            generic_verification_reports=list(self._generic_verification_reports.values()),
             coverage_outcome=outcome,
             reason="; ".join(dict.fromkeys(self._reasons)),
+            assets=self.asset_inventory.all_assets(),
+            exploration_ledger=self.ledger.summary(),
         )
         if report_path and self.reporter is not None:
             self.reporter.export_scan_result(assessment, report_path)

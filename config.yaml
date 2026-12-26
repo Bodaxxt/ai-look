@@ -9,7 +9,7 @@ database:
 ai:
   # Remote LLM is opt-in per command with --use-llm. The profile supplies the
   # endpoint/model; GROQ_API_KEY must be set in the environment, never here.
-  enabled: true
+  enabled: false
   provider: groq-qwen
   base_url: https://api.groq.com/openai/v1
   model: qwen/qwen3.8-27b

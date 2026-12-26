@@ -1,0 +1,344 @@
+# AI Look Isolated Security Assessment Lab (Docker Compose)
+# WARNING: Intentionally vulnerable applications!
+#
+# Two-network isolation design:
+# 1. ailook_lab_loopback (bridge): attached ONLY to services publishing strictly
+#    loopback-bound host ports (127.0.0.1:<port>:<container_port>). Never 0.0.0.0.
+# 2. ailook_lab_internal (bridge, internal: true): isolated backend network with
+#    zero outbound routing, connecting waf-proxy -> juice-shop and crAPI services
+#    to their databases without publishing database ports to the host.
+#
+# No host networking, no privileged containers, no docker.sock mounts, and no
+# sensitive host directory mounts.
+
+services:
+  # Config A (direct, no WAF): OWASP Juice Shop
+  juice-shop:
+    image: bkimminich/juice-shop:v17.1.1
+    container_name: ailook-juice-shop
+    restart: unless-stopped
+    security_opt:
+      - "no-new-privileges:true"
+    ports:
+      - "127.0.0.1:13000:3000"
+    healthcheck:
+      test: ["CMD", "/nodejs/bin/node", "-e", "require('http').get('http://127.0.0.1:3000/', r => process.exit(r.statusCode < 400 ? 0 : 1)).on('error', () => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    networks:
+      - ailook_lab_loopback
+      - ailook_lab_internal
+
+  # Config B (behind ModSecurity + OWASP CRS WAF): Juice Shop reverse proxy
+  waf-proxy:
+    image: owasp/modsecurity-crs:4.8.0-nginx-202411071011
+    container_name: ailook-waf-proxy
+    restart: unless-stopped
+    security_opt:
+      - "no-new-privileges:true"
+    depends_on:
+      juice-shop:
+        condition: service_healthy
+    environment:
+      - BACKEND=http://juice-shop:3000
+      - PORT=8080
+      - PARANOIA=2
+      - BLOCKING_PARANOIA=2
+      - ANOMALY_INBOUND=5
+      - ANOMALY_OUTBOUND=4
+    ports:
+      - "127.0.0.1:19000:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/ >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    volumes:
+      - ./waf/default.conf.template:/etc/nginx/templates/conf.d/default.conf.template:ro
+      - ./waf/crs-setup.override.conf:/etc/modsecurity.d/owasp-crs/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf:ro
+    networks:
+      - ailook_lab_loopback
+      - ailook_lab_internal
+
+  # OWASP WebGoat
+  webgoat:
+    image: webgoat/webgoat:v2023.8
+    container_name: ailook-webgoat
+    restart: unless-stopped
+    security_opt:
+      - "no-new-privileges:true"
+    ports:
+      - "127.0.0.1:18080:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/WebGoat/login >/dev/null || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    networks:
+      - ailook_lab_loopback
+
+  # DVWA (Damn Vulnerable Web Application)
+  dvwa:
+    image: vulnerables/web-dvwa:latest
+    container_name: ailook-dvwa
+    restart: unless-stopped
+    security_opt:
+      - "no-new-privileges:true"
+    ports:
+      - "127.0.0.1:18081:80"
+    healthcheck:
+      test: ["CMD", "php", "-r", "$$c=@file_get_contents('http://127.0.0.1/login.php'); exit($$c===false);"]
+      interval: 20s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    networks:
+      - ailook_lab_loopback
+
+  # Optional OWASP crAPI stack (docker compose --profile crapi up -d)
+  crapi-postgres:
+    image: postgres:14-alpine
+    container_name: ailook-crapi-postgres
+    profiles: ["crapi"]
+    security_opt:
+      - "no-new-privileges:true"
+    environment:
+      - POSTGRES_USER=crapi
+      - POSTGRES_PASSWORD=crapi_lab_only
+      - POSTGRES_DB=crapi
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U crapi -d crapi"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    volumes:
+      - crapi_postgres_data:/var/lib/postgresql/data
+    networks:
+      - ailook_lab_internal
+
+  crapi-mongodb:
+    image: mongo:5.0
+    container_name: ailook-crapi-mongodb
+    profiles: ["crapi"]
+    security_opt:
+      - "no-new-privileges:true"
+    environment:
+      - MONGO_INITDB_ROOT_USERNAME=admin
+      - MONGO_INITDB_ROOT_PASSWORD=crapi_lab_only
+    healthcheck:
+      test: ["CMD-SHELL", "mongo --eval 'db.adminCommand(\"ping\")' >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+    volumes:
+      - crapi_mongo_data:/data/db
+    networks:
+      - ailook_lab_internal
+
+  crapi-mailhog:
+    image: mailhog/mailhog:v1.0.1
+    container_name: ailook-crapi-mailhog
+    profiles: ["crapi"]
+    security_opt:
+      - "no-new-privileges:true"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8025/api/v2/messages >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+    networks:
+      - ailook_lab_internal
+
+  crapi-identity:
+    image: crapi/crapi-identity:1.1.6-rc8
+    container_name: ailook-crapi-identity
+    profiles: ["crapi"]
+    security_opt:
+      - "no-new-privileges:true"
+    depends_on:
+      crapi-postgres:
+        condition: service_healthy
+      crapi-mailhog:
+        condition: service_healthy
+    environment:
+      - DB_NAME=crapi
+      - DB_USER=crapi
+      - DB_PASSWORD=crapi_lab_only
+      - DB_HOST=crapi-postgres
+      - DB_PORT=5432
+      - SERVER_PORT=8080
+      - TLS_ENABLED=false
+      - JWT_SECRET=crapi
+      - MAILHOG_HOST=crapi-mailhog
+      - MAILHOG_SMTP_PORT=1025
+      - MAILHOG_PORT=1025
+      - MAILHOG_DOMAIN=example.com
+      - SMTP_HOST=smtp.example.com
+      - SMTP_PORT=587
+      - SMTP_EMAIL=user@example.com
+      - SMTP_PASS=xxxxxxxxxxxxxx
+      - SMTP_FROM=no-reply@example.com
+      - SMTP_AUTH=true
+      - SMTP_STARTTLS=true
+      - JWT_EXPIRATION=604800000
+      - API_GATEWAY_URL=https://api.mypremiumdealership.com
+      - ENABLE_SHELL_INJECTION=false
+      - ENABLE_LOG4J=false
+    healthcheck:
+      test: ["CMD", "/app/health.sh"]
+      interval: 20s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    networks:
+      - ailook_lab_internal
+
+  crapi-community:
+    image: crapi/crapi-community:1.1.6-rc8
+    container_name: ailook-crapi-community
+    profiles: ["crapi"]
+    security_opt:
+      - "no-new-privileges:true"
+    depends_on:
+      crapi-postgres:
+        condition: service_healthy
+      crapi-mongodb:
+        condition: service_healthy
+    environment:
+      - DB_NAME=crapi
+      - DB_USER=crapi
+      - DB_PASSWORD=crapi_lab_only
+      - DB_HOST=crapi-postgres
+      - DB_PORT=5432
+      - SERVER_PORT=8087
+      - IDENTITY_SERVICE=crapi-identity:8080
+      - MONGO_DB_HOST=crapi-mongodb
+      - MONGO_DB_PORT=27017
+      - MONGO_DB_USER=admin
+      - MONGO_DB_PASSWORD=crapi_lab_only
+      - MONGO_DB_NAME=crapi
+    healthcheck:
+      test: ["CMD", "/app/health.sh"]
+      interval: 20s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    networks:
+      - ailook_lab_internal
+
+  crapi-workshop:
+    image: crapi/crapi-workshop:1.1.6-rc8
+    container_name: ailook-crapi-workshop
+    profiles: ["crapi"]
+    security_opt:
+      - "no-new-privileges:true"
+    depends_on:
+      crapi-postgres:
+        condition: service_healthy
+      crapi-mongodb:
+        condition: service_healthy
+      # Workshop migrations reference identity-owned tables (user_login);
+      # starting after identity avoids a first-boot migration race on
+      # fresh volumes (observed: "relation user_login does not exist").
+      crapi-identity:
+        condition: service_healthy
+    environment:
+      - DB_NAME=crapi
+      - DB_USER=crapi
+      - DB_PASSWORD=crapi_lab_only
+      - DB_HOST=crapi-postgres
+      - DB_PORT=5432
+      - SERVER_PORT=8000
+      - SECRET_KEY=crapi
+      - API_GATEWAY_URL=https://api.mypremiumdealership.com
+      - IDENTITY_SERVICE=crapi-identity:8080
+      - MONGO_DB_HOST=crapi-mongodb
+      - MONGO_DB_PORT=27017
+      - MONGO_DB_USER=admin
+      - MONGO_DB_PASSWORD=crapi_lab_only
+      - MONGO_DB_NAME=crapi
+    healthcheck:
+      test: ["CMD", "/app/health.sh"]
+      interval: 20s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    networks:
+      - ailook_lab_internal
+
+  crapi-web:
+    image: crapi/crapi-web:1.1.6-rc8
+    container_name: ailook-crapi-web
+    profiles: ["crapi"]
+    security_opt:
+      - "no-new-privileges:true"
+    depends_on:
+      crapi-identity:
+        condition: service_healthy
+      crapi-community:
+        condition: service_healthy
+      crapi-workshop:
+        condition: service_healthy
+    environment:
+      - HTTP_PROTOCOL=http
+      - COMMUNITY_SERVICE=crapi-community:8087
+      - IDENTITY_SERVICE=crapi-identity:8080
+      - WORKSHOP_SERVICE=crapi-workshop:8000
+      # No chatbot backend in this lab profile; placeholder keeps the
+      # OpenResty upstream resolvable at startup (/chatbot/ returns 404).
+      - CHATBOT_SERVICE=crapi-identity:8080
+    ports:
+      - "127.0.0.1:18888:80"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:80/ >/dev/null || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    networks:
+      - ailook_lab_loopback
+      - ailook_lab_internal
+
+  # Phase 20 disposable Command-Injection fixture (real shell interpretation
+  # canary + reflected-only negative control). See lab/cmdi-fixture/app.py.
+  cmdi-fixture:
+    build: ./cmdi-fixture
+    container_name: ailook-cmdi-fixture
+    profiles: ["cmdi-fixture"]
+    restart: unless-stopped
+    security_opt:
+      - "no-new-privileges:true"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m,mode=1777
+    cap_drop:
+      - ALL
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    ports:
+      - "127.0.0.1:19099:8000"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    networks:
+      - ailook_lab_loopback
+      - ailook_lab_internal
+
+volumes:
+  crapi_postgres_data:
+  crapi_mongo_data:
+
+networks:
+  ailook_lab_loopback:
+    driver: bridge
+  ailook_lab_internal:
+    driver: bridge
+    internal: true
