@@ -117,6 +117,15 @@ PROFILES: Dict[str, LLMProviderProfile] = {
         purpose="Temporary Kaggle GPU notebook experiment/benchmark only.",
         notes="Run the server inside the notebook; Kaggle is not a persistent production API.",
     ),
+    "qlora-qwen25-1.5b": LLMProviderProfile(
+        name="qlora-qwen25-1.5b",
+        base_url="http://127.0.0.1:8001/v1",
+        model="ai-look-qlora-qwen2.5-1.5b",
+        enabled=False,
+        timeout_seconds=300.0,
+        purpose="Experimental QLoRA adapter served locally; disabled until held-out evaluation beats Base+RAG.",
+        notes="Adapter training/evaluation: experiments/qlora/. Kaggle kernel abdallahayman22/ai-look-qlora-appsec-explainer was queued at last check; no superiority claim.",
+    ),
 }
 
 
