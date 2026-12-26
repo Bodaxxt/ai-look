@@ -24,13 +24,20 @@
 - **Phase 11** — Generalized Independent Verifier, Extended Chromium XSS, API/Logic/Lab Verifiers, WAF Comparative & Exposure Assessors — merged via PR #10 (`d3963be`, `345` tests).
 - **Phase 12** — Deterministic Retest Engine & Optional Adapter 1 Source-Hint Bridge — merged via PR #11 (`0f58c28`, `347` tests).
 - **Phase 13** — Unified CLI, `main.py` Fix, SARIF 2.1.0 Export, Isolated Docker Lab Manifests & Level 3 Benchmarks — merged via PR #12 (`cdd51d3`, `350` tests).
-- **Phase 14** — Host Environment Audit, Docker Compose Two-Network Isolation Repair & Lab Scope/E2E Scripts — merged via PR #13 (`7fb1e4b`, `350` baseline + `2` manifest tests). Actual Docker Desktop/WSL2 execution on Windows host is blocked pending admin elevation and reboot (`docs/phase14-environment-audit.md`).
+- **Phase 14** — Host Environment Audit, Docker Compose Two-Network Isolation Repair & Lab Scope/E2E Scripts — merged via PR #13 (`7fb1e4b`, `350` baseline + `2` manifest tests). Initial Docker Desktop/WSL2 execution on Windows host was blocked pending admin elevation and reboot (`docs/phase14-environment-audit.md`); Docker Desktop/WSL2 was subsequently recovered and verified in Phase 20 (PR #19).
 - **Phase 15** — Canonical Vulnerability Taxonomy, `OPEN_REDIRECT`, `GRAPHQL_AUTHORIZATION_WEAKNESS`, Loopback-Gated `PATH_TRAVERSAL` & Coverage Matrix — merged via PR #14 (`4374c47`, `354` tests).
 - **Phase 16** — First-Class Safe Loopback `COMMAND_INJECTION` Verification Chain (`CWE-78`) — merged via PR #15 (`b701b78`, `355` tests).
 - **Phase 17** — Unified 24-Tool CLI Pipeline Runner, Planner Expansion & Real Retest Runner Wiring — merged via PR #16 (`39f5d43`, `357` tests).
 - **Phase 18** — Governed Authenticated CLI Sessions (`--session-file` / `--session-identity`) & crAPI Multi-Account A/B Tests — merged via PR #17 (`85f1934`).
 - **Phase 19** — Governed Nuclei `v3.11.1` Adapter (25 tools, `OPERATOR_REQUIRED`), Linux Tool Inventory & SPA Content-Signature Exposure Fix — merged via PR #18 (`cc69a48`).
-- **Phase 20** — Disposable Real-Shell CMDi Docker Fixture (`127.0.0.1:19099`), WAF Rule `990103`, 11 Live Docker E2E Assessments & Windows Pytest Socket Stabilization — `phase20/verification-and-e2e-closure` (PR #19; `370` tests total; see `docs/phase18-audit.md` for honest transient-flake reporting).
+- **Phase 20** — Disposable Real-Shell CMDi Docker Fixture (`127.0.0.1:19099`), WAF Rule `990103`, 11 Live Docker E2E Assessments & Windows Pytest Socket Stabilization — merged via PR #19 (`3c43688`).
+- **Phase 21** — Autonomous Mission Controller, Persistent Task DAG, CAS Leases, Crash Recovery & UI Read Model — merged via PR #20 (`bdd944e`).
+- **Phase 22** — Deep Browser & Application Intelligence (Passive HAR/Playwright Redaction & `ApplicationStateGraph`) — merged via PR #21 (`4401864`).
+- **Phase 23** — Multi-Identity Authorization Intelligence (`DeclarativeAuthzSpec`, `authz.matrix` & Retest Wiring) — merged via PR #22 (`74134c3`).
+- **Phase 24** — Frontier Multi-Model Agent Orchestration (7 Specialist Roles, Independent Critic & Readiness Registry) — merged via PR #23 (`97b3d23`).
+- **Phase 25** — Competitive Evaluation Platform (`ailook-eval-v1`, Modes A–E, 14 Scientific Metrics & Docs Reconciliation) — `phase25/competitive-evaluation` (PR #24).
+
+## Phase 7 — Asset Intelligence, Exploration Ledger & Hardened Persistence
 
 - **Workstreams:** A (Asset Intelligence) + B (Exploration Ledger) + Prompt-Injection Envelope.
 - **Modules:** `adapters/adapter2/data_envelope.py`, `assets.py`, `ledger.py`, `session.py`, additive integration in `orchestrator.py` and `reporting/reporter.py`, additive `/app/portal` local fixture.
@@ -99,7 +106,7 @@
 
 ---
 
-## Phase Acceptance Checklist (Applies to Phases 7–13)
+## Phase Acceptance Checklist (Applies to Phases 7–25)
 
 1. Architecture documented.
 2. Scope and threat model documented.

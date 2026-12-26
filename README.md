@@ -4,7 +4,7 @@
 
 ### An AI-Augmented, Lifecycle-Wide Web Application Security Assessment Platform
 
-![Phases 0–20 accepted](https://img.shields.io/badge/Phases%200%E2%80%9320-Accepted-691A26)
+![Phases 0–25 accepted](https://img.shields.io/badge/Phases%200%E2%80%9325-Accepted-691A26)
 ![Python 3.10](https://img.shields.io/badge/Python-3.10-36454F?logo=python&logoColor=white)
 [![GitHub stars](https://img.shields.io/github/stars/hamzawy-s/ai-look?style=flat&color=691A26)](https://github.com/hamzawy-s/ai-look/stargazers)
 
@@ -20,7 +20,7 @@ AI Look combines deterministic security checks with structured evidence, finding
 
 Security assessment tools often blur the distinction between a suspicious response and a verified vulnerability. AI Look keeps those stages separate. Authorized adapters execute bounded checks, retain request and response evidence, and report unverified observations as candidates. Only confirmed Core Findings enter the finding lifecycle and its AI analysis path.
 
-The repository contains a shared Core Engine, scope and HTTP request controls, independent adapter families, assessment orchestration, coverage collection, and report exporters. The current `main.py` initializes the Core Engine; a user-facing scan CLI or service API is not exposed yet.
+The repository contains a shared Core Engine, scope and HTTP request controls, independent adapter families, assessment orchestration, persistent autonomous missions, passive browser/HAR application state intelligence, declarative multi-identity authorization intelligence, multi-model specialist orchestration, competitive evaluation benchmarking, coverage collection, and JSON/CSV/SARIF 2.1.0 exporters. `main.py` supports both zero-arg Core initialization and the scope-required `assess`, `retest`, and `mission` (`run`/`resume`/`status`) CLI subcommands.
 
 ## Core engineering principles
 
@@ -87,7 +87,12 @@ For a multi-adapter scan, create one `BudgetManager` and inject the same instanc
 | Exploration & Hypothesis Ledger | Phase 7 `ExplorationLedger` (`GOAL`, `INTENT`, `HYPOTHESIS`, `OBSERVATION`, `EVIDENCE`, `CANDIDATE`, `FINDING_REF`), 128-bit `claim_token` CAS fencing, anti-loop close/reopen rules, deterministic proof gates, `UntrustedDataEnvelope`, and `aiosqlite` `AssessmentLedgerStore` with SHA-256 integrity checks. |
 | Command Injection | First-class Phase 16 `COMMAND_INJECTION` (`CWE-78`) chain (`cmd.py`, `cmd_verification.py`, `assess_cmdi`) hard-gated to loopback + `allow_lab_cmdi=True` + `LAB_FIXTURE` scope, using split-nonce `printf` canaries across 2 interleaved rounds (6 bounded exchanges). |
 | SSRF, LFI, Path Traversal | Loopback-only, fixture-gated deterministic verifiers (`lab.ssrf`, `lab.lfi`, `lab.path_traversal`) using owned callback listeners and disposable sentinel files; OS paths and metadata endpoints blocked. |
-| Autonomous Pipeline & Retest | Phase 17–19 `Adapter2PipelineRunner` registers **25** governed tools in `ToolRegistry` (including `OPERATOR_REQUIRED` `external.nuclei.observe`) wired through `AutonomousPlanner`, `WorkerCoordinator`, `AssessmentOrchestrator`, `--session-file` / `--session-identity` governed auth wrapper, and `build_default_retest_runners()` (23 finding types) via `main.py assess` and `main.py retest`. |
+| Autonomous Pipeline & Retest | Phase 17–19 `Adapter2PipelineRunner` registers **25** governed tools in `ToolRegistry` (including `OPERATOR_REQUIRED` `external.nuclei.observe`) wired through `AutonomousPlanner`, `WorkerCoordinator`, `AssessmentOrchestrator`, `--session-file` / `--session-identity` / `--authz-specs` / `--ai-config`, and `build_default_retest_runners()` (26 finding types incl. BOLA/BFLA/BROKEN_AUTH) via `main.py assess` and `main.py retest`. |
+| Mission Controller (Phase 21) | `MissionController` / `MissionStore` (SQLite WAL, `PRAGMA foreign_keys=ON`): explicit state transitions, DAG `MissionTask`s with DFS cycle detection & SHA-256 idempotency, 128-bit CAS fencing tokens, checkpoints, scope-drift guard, crash recovery, and `MissionDashboardReadModel` UI contract. |
+| Browser & App Intelligence (Phase 22) | Strictly passive `GovernedTrafficRecorder` (HAR + Playwright events, pre-persistence secret redaction), SQLite `ApplicationStateGraph` (`{id}` API template normalization, visibility classification), and `DiscoveryIntelligenceAnalyzer`. |
+| Multi-Identity Authz (Phase 23) | `DeclarativeAuthzSpec` (`extra="forbid"`) + `AuthzIntelligenceVerifier` (2-round object/owner proof, anti-status-only & SPA fallback guards) wired into `authz.matrix`, `retest.py`, and CLI `--authz-specs`. |
+| Multi-Model Orchestration (Phase 24) | `MultiAgentOrchestrator` (7 strict-schema specialist roles, distinct Critic model, bounded schema-repair retry, `ModelPerformanceRegistry`, `FrontierModelReadinessRegistry`, `authoritative_security_decision=False` enforced in code). |
+| Competitive Benchmarking (Phase 25) | `ailook-eval-v1` dataset (12 scenarios, modality-separated), Modes A–E (`MODE_E_EXTERNAL_PLATFORM` honestly `UNAVAILABLE`), 14 denominator-documented metrics, and repeated-trial `BenchmarkRunner`. |
 | Exposure Validation | Phase 19/20 `ExposureAssessor` requires per-category content signatures (JSON OpenAPI/Swagger, Swagger UI bundle, `KEY=VALUE`, Prometheus/JSON debug, non-HTML backup/repo) and rejects SPA fallback shells (Juice Shop / crAPI). |
 | Orchestration and reporting | Deduplicated coverage, confirmed-finding lifecycle integration, asset/ledger snapshots, and separate candidate reporting. |
 
@@ -115,7 +120,12 @@ For a multi-adapter scan, create one `BudgetManager` and inject the same instanc
 | Phase 17 | Unified 24-tool CLI pipeline runner, planner expansion & real retest runner wiring | **Accepted** (PR #16, `39f5d43`) |
 | Phase 18 | Governed authenticated CLI sessions (`--session-file`) & crAPI multi-account A/B tests | **Accepted** (PR #17, `85f1934`) |
 | Phase 19 | Governed Nuclei `v3.11.1` adapter (25 tools), tool inventory & SPA exposure signature fix | **Accepted** (PR #18, `cc69a48`) |
-| Phase 20 | Real-shell CMDi Docker fixture, WAF rule `990103`, 11 Docker E2E runs & Windows test harness | **Implemented & verified** (`phase20/verification-and-e2e-closure`, PR #19) |
+| Phase 20 | Real-shell CMDi Docker fixture, WAF rule `990103`, 11 Docker E2E runs & Windows test harness | **Accepted** (PR #19, `3c43688`) |
+| Phase 21 | Autonomous Mission Controller, persistent task DAG, CAS leases, crash recovery & UI read model | **Accepted** (PR #20, `bdd944e`) |
+| Phase 22 | Passive browser/HAR traffic intelligence, redaction & `ApplicationStateGraph` | **Accepted** (PR #21, `4401864`) |
+| Phase 23 | Declarative multi-identity authorization intelligence, `authz.matrix` & retest wiring | **Accepted** (PR #22, `74134c3`) |
+| Phase 24 | Frontier multi-model specialist orchestration, independent critic & readiness registry | **Accepted** (PR #23, `97b3d23`) |
+| Phase 25 | Competitive evaluation dataset (`ailook-eval-v1`), 14 metrics, Modes A–E & docs reconciliation | **Implemented & verified** (`phase25/competitive-evaluation`, PR #24) |
 
 Phase 4–7 audits and unified architecture blueprints live under `docs/`:
 - [`docs/phase4-audit.md`](docs/phase4-audit.md), [`docs/phase5-audit.md`](docs/phase5-audit.md), [`docs/phase6-audit.md`](docs/phase6-audit.md), [`docs/phase7-audit.md`](docs/phase7-audit.md)
@@ -195,17 +205,19 @@ No environment variables are required by the current entry point. Do not put cre
 
 ## Usage
 
-The current entry point only initializes and closes the Core Engine:
+Zero-argument invocation initializes and closes the Core Engine:
 
 ```powershell
 python main.py
 ```
 
-Run an authorized Adapter 2 assessment via the scope-required CLI (missing or out-of-scope `--scope-file` exits with code `2` and zero requests):
+Run authorized Adapter 2 assessments, retests, or persistent missions via the scope-required CLI (missing or out-of-scope `--scope-file` exits with code `2` and zero requests):
 
 ```powershell
 python main.py assess --scope-file scope.json --target http://127.0.0.1:13000/portal --project-id lab-demo --check-exposures --enable-lab-fixtures --output-json report.json --output-csv report.csv --output-sarif report.sarif.json --allow-private-ips
 python main.py retest --scope-file scope.json --target http://127.0.0.1:13000/portal --project-id lab-demo --enable-lab-fixtures --output-json retest.json --output-csv retest.csv --output-sarif retest.sarif.json --allow-private-ips
+python main.py mission run --scope-file scope.json --target http://127.0.0.1:13000/ --project-id lab-demo --mission-id m-001 --allow-private-ips
+python main.py mission status --mission-id m-001 --db-path data/lifecycle.db
 ```
 
 See [`docs/adapter2-final-handover-report.md`](docs/adapter2-final-handover-report.md) for the complete architecture, capability matrix, and Level 3 benchmark summary, and [`lab/README.md`](lab/README.md) for the isolated Docker Compose lab manifests.
@@ -226,7 +238,7 @@ python -m pytest tests/test_phase6_xss_verification.py -v
 
 The browser tests use only controlled loopback fixtures. They require the pinned Playwright package and installed Chromium runtime.
 
-The suite covers Core lifecycle behavior, adapter contracts, scope enforcement, request safety and TLS, budget accounting, detector behavior, Phase 5 safe SQLi verification (51 tests), Phase 6 isolated Chromium reflected-XSS verification (25 tests), Phase 7 asset intelligence/exploration ledger/persistence/hardening (12 tests), Phases 8–13 model routing, planner/workers, authz matrix, extended verifiers, WAF comparison, retest, SARIF 2.1.0, and benchmarks, plus Phases 14–20 lab manifest validation, taxonomy/coverage completion, safe Command Injection (13 scenarios), unified CLI `assess`/`retest` E2E + SARIF source-hints, governed session CLI (`5` tests), governed Nuclei adapter (`6` tests), and SPA exposure signature validation (`2` tests) — **370 tests total**. On Windows Python 3.10.11 with 12 live Docker containers running and an external `:11434` host poller causing occasional loopback `ConnectError`s, `tests/conftest.py` eliminated all `WinError 10055` / `ProactorEventLoop` setup errors (`0` errors, `0` warnings across three full runs of `369 passed, 1 failed` each, with every affected test passing standalone and in the other runs — see [`docs/phase18-audit.md`](docs/phase18-audit.md)). `compileall` passed (`0`).
+The suite covers Core lifecycle behavior, adapter contracts, scope enforcement, request safety and TLS, budget accounting, detector behavior, Phase 5 safe SQLi verification (51 tests), Phase 6 isolated Chromium reflected-XSS verification (25 tests), Phase 7 asset intelligence/exploration ledger/persistence/hardening (12 tests), Phases 8–13 model routing, planner/workers, authz matrix, extended verifiers, WAF comparison, retest, SARIF 2.1.0, and benchmarks, Phases 14–20 lab manifest validation, taxonomy/coverage completion, safe Command Injection (13 scenarios), unified CLI `assess`/`retest` E2E + SARIF source-hints, governed session CLI (5 tests), governed Nuclei adapter (6 tests), and SPA exposure signature validation (2 tests), plus Phases 21–25 autonomous mission controller (4 tests), passive browser/application state graph (1 test), declarative multi-identity authorization (1 test), frontier multi-model orchestration & critic (1 test), and competitive evaluation benchmark platform (2 tests) — **379 tests total**. On Windows Python 3.10.11 with 12 live Docker containers running and an external `:11434` host poller causing occasional loopback socket contention, the Phase 25 full-suite run completed with `377 passed, 2 failed` (`0` errors, `0` warnings; `128.94s`), where the two transient loopback failures (`test_authz_matrix_verifies_bola_bfla_and_blocks_revoked_and_leaks` and `test_real_signatures_still_verified`) passed cleanly standalone (`5 passed in 5.57s`) — see [`docs/phase18-audit.md`](docs/phase18-audit.md) and [`docs/phase25-competitive-benchmark.md`](docs/phase25-competitive-benchmark.md). `compileall` passed (`0`).
 
 ## Security and safety design
 
@@ -241,16 +253,18 @@ The suite covers Core lifecycle behavior, adapter contracts, scope enforcement, 
 
 ## Current limitations
 
-- SQLi verification supports only conservative numeric and bare single-quoted string input grammars and Boolean controls. Other SQL contexts and DBMS products are unsupported; the controlled vulnerable and parameterized integration fixtures use SQLite. The explicit `AssessmentOrchestrator.assess_sqli()` entry point requires timing and UNION probes to be disabled, suppresses redirects per Phase 5 request, and is not automatically invoked by `main.py`.
-- Phase 6 supports reflected GET query inputs only when the inert marker is a uniquely parsed HTML body text node. Attribute, JavaScript-string, JSON, stored, blind, DOM-only, POST, and authenticated XSS verification are unsupported. Read [`docs/phase6-audit.md`](docs/phase6-audit.md) before invoking the explicit browser workflow.
-- SSRF requires an owned allowlisted callback receiver and bounded interaction wait before controlled verification.
-- LFI requires a test-owned temporary sentinel file and verification limited to that fixture.
-- Command Injection requires a controlled fixture with a bounded deterministic signal; arbitrary commands are not sent.
-- No user-facing scan CLI or service API is exposed. Active SSRF, LFI, and command-injection verification, authenticated multi-role testing, autonomous planning, and model-agnostic provider management remain planned for Phases 8–13 (see [`docs/adapter2-roadmap.md`](docs/adapter2-roadmap.md)). Phase 6 covers reflected HTML body-text XSS verification only.
+- **Validation status taxonomy:**
+  - *Implemented & unit/fixture-verified:* Phases 0–25 (Core, Scope, RequestEngine, SQLi, XSS, CMDi, Exposure, Authz, Mission Controller, Browser/HAR Intelligence, Multi-Model Orchestration, Benchmark Platform).
+  - *Tested with mocks:* Multi-model specialist routing (Phase 24), `ModelRouter` provider protocols & failover (Phase 8), and Mode A–D benchmark runners (Phase 25). Live external AI providers and restricted Mythos-class models are **not configured / unavailable** on this host.
+  - *Tested against real Docker applications:* 11 Phase 18 Docker E2E runs (`artifacts/phase18/`), real-shell `ailook-cmdi-fixture`, Nuclei `v3.11.1` observations, Trivy `0.77.0` image scan, WAF rule `990103`, and manual crAPI A/B checks.
+  - *Not yet validated / planned:* Live web operator dashboard UI (read-model JSON contract defined in Phase 21 `mission_view.py`), GitHub Actions CI (`0` remote workflows configured), and external `ARTEX` / Mythos-class benchmark runs (`UNAVAILABLE`).
+- SQLi verification supports conservative numeric and bare single-quoted string input grammars and Boolean controls; unsupported grammars fail closed to `SKIPPED`/`INCONCLUSIVE`.
+- Active `COMMAND_INJECTION`, `SSRF`, `LOCAL_FILE_INCLUSION`, and `PATH_TRAVERSAL` checks remain hard-gated to loopback targets with explicit lab flags (`--enable-lab-fixtures`).
+- `SESSION_MANAGEMENT_WEAKNESS` cookie-flag checks and `WEAK_TLS_CONFIGURATION` downgrade probes remain `BLOCKED_BY_DESIGN` to keep protected `request.py` unchanged.
 
 ## Roadmap
 
-**Phases 5 and 6 — Safe SQLi Verification and Safe Reflected XSS Verification** are accepted on `main`. **Phase 7 — Assessment Session, Asset Intelligence & Persistent Exploration Ledger** is implemented and verified on `phase7/asset-exploration-ledger`. See [`docs/adapter2-roadmap.md`](docs/adapter2-roadmap.md) for Phases 8–13.
+Phases **0–25** are delivered sequentially via PRs #2–#24. See [`docs/adapter2-roadmap.md`](docs/adapter2-roadmap.md), [`docs/ai-look-strategic-architecture.md`](docs/ai-look-strategic-architecture.md), and [`docs/ai-look-competitive-positioning.md`](docs/ai-look-competitive-positioning.md).
 
 ## Contribution and license
 
