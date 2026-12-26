@@ -303,6 +303,35 @@ services:
       - ailook_lab_loopback
       - ailook_lab_internal
 
+  # Phase 20 disposable Command-Injection fixture (real shell interpretation
+  # canary + reflected-only negative control). See lab/cmdi-fixture/app.py.
+  cmdi-fixture:
+    build: ./cmdi-fixture
+    container_name: ailook-cmdi-fixture
+    profiles: ["cmdi-fixture"]
+    restart: unless-stopped
+    security_opt:
+      - "no-new-privileges:true"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m,mode=1777
+    cap_drop:
+      - ALL
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    ports:
+      - "127.0.0.1:19099:8000"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    networks:
+      - ailook_lab_loopback
+      - ailook_lab_internal
+
 volumes:
   crapi_postgres_data:
   crapi_mongo_data:

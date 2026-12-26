@@ -4,7 +4,7 @@
 
 ### An AI-Augmented, Lifecycle-Wide Web Application Security Assessment Platform
 
-![Phases 0–17 accepted](https://img.shields.io/badge/Phases%200%E2%80%9317-Accepted-691A26)
+![Phases 0–20 accepted](https://img.shields.io/badge/Phases%200%E2%80%9320-Accepted-691A26)
 ![Python 3.10](https://img.shields.io/badge/Python-3.10-36454F?logo=python&logoColor=white)
 [![GitHub stars](https://img.shields.io/github/stars/hamzawy-s/ai-look?style=flat&color=691A26)](https://github.com/hamzawy-s/ai-look/stargazers)
 
@@ -87,7 +87,8 @@ For a multi-adapter scan, create one `BudgetManager` and inject the same instanc
 | Exploration & Hypothesis Ledger | Phase 7 `ExplorationLedger` (`GOAL`, `INTENT`, `HYPOTHESIS`, `OBSERVATION`, `EVIDENCE`, `CANDIDATE`, `FINDING_REF`), 128-bit `claim_token` CAS fencing, anti-loop close/reopen rules, deterministic proof gates, `UntrustedDataEnvelope`, and `aiosqlite` `AssessmentLedgerStore` with SHA-256 integrity checks. |
 | Command Injection | First-class Phase 16 `COMMAND_INJECTION` (`CWE-78`) chain (`cmd.py`, `cmd_verification.py`, `assess_cmdi`) hard-gated to loopback + `allow_lab_cmdi=True` + `LAB_FIXTURE` scope, using split-nonce `printf` canaries across 2 interleaved rounds (6 bounded exchanges). |
 | SSRF, LFI, Path Traversal | Loopback-only, fixture-gated deterministic verifiers (`lab.ssrf`, `lab.lfi`, `lab.path_traversal`) using owned callback listeners and disposable sentinel files; OS paths and metadata endpoints blocked. |
-| Autonomous Pipeline & Retest | Phase 17 `Adapter2PipelineRunner` registers 24 governed tools in `ToolRegistry` wired through `AutonomousPlanner`, `WorkerCoordinator`, `AssessmentOrchestrator`, and `build_default_retest_runners()` (23 finding types) via `main.py assess` and `main.py retest`. |
+| Autonomous Pipeline & Retest | Phase 17–19 `Adapter2PipelineRunner` registers **25** governed tools in `ToolRegistry` (including `OPERATOR_REQUIRED` `external.nuclei.observe`) wired through `AutonomousPlanner`, `WorkerCoordinator`, `AssessmentOrchestrator`, `--session-file` / `--session-identity` governed auth wrapper, and `build_default_retest_runners()` (23 finding types) via `main.py assess` and `main.py retest`. |
+| Exposure Validation | Phase 19/20 `ExposureAssessor` requires per-category content signatures (JSON OpenAPI/Swagger, Swagger UI bundle, `KEY=VALUE`, Prometheus/JSON debug, non-HTML backup/repo) and rejects SPA fallback shells (Juice Shop / crAPI). |
 | Orchestration and reporting | Deduplicated coverage, confirmed-finding lifecycle integration, asset/ledger snapshots, and separate candidate reporting. |
 
 ## Project progress
@@ -111,7 +112,10 @@ For a multi-adapter scan, create one `BudgetManager` and inject the same instanc
 | Phase 14 | Host environment audit, Docker Compose isolation repair, lab scope & E2E scripts | **Accepted** (PR #13, `7fb1e4b`) |
 | Phase 15 | Canonical taxonomy, `OPEN_REDIRECT`, `GRAPHQL_AUTHORIZATION_WEAKNESS`, `PATH_TRAVERSAL` & coverage matrix | **Accepted** (PR #14, `4374c47`) |
 | Phase 16 | First-class safe loopback `COMMAND_INJECTION` verification chain | **Accepted** (PR #15, `b701b78`) |
-| Phase 17 | Unified 24-tool CLI pipeline runner, planner expansion & real retest runner wiring | **Implemented & verified** (`phase17/end-to-end-orchestration-and-retest`, PR #16) |
+| Phase 17 | Unified 24-tool CLI pipeline runner, planner expansion & real retest runner wiring | **Accepted** (PR #16, `39f5d43`) |
+| Phase 18 | Governed authenticated CLI sessions (`--session-file`) & crAPI multi-account A/B tests | **Accepted** (PR #17, `85f1934`) |
+| Phase 19 | Governed Nuclei `v3.11.1` adapter (25 tools), tool inventory & SPA exposure signature fix | **Accepted** (PR #18, `cc69a48`) |
+| Phase 20 | Real-shell CMDi Docker fixture, WAF rule `990103`, 11 Docker E2E runs & Windows test harness | **Implemented & verified** (`phase20/verification-and-e2e-closure`, PR #19) |
 
 Phase 4–7 audits and unified architecture blueprints live under `docs/`:
 - [`docs/phase4-audit.md`](docs/phase4-audit.md), [`docs/phase5-audit.md`](docs/phase5-audit.md), [`docs/phase6-audit.md`](docs/phase6-audit.md), [`docs/phase7-audit.md`](docs/phase7-audit.md)
@@ -222,7 +226,7 @@ python -m pytest tests/test_phase6_xss_verification.py -v
 
 The browser tests use only controlled loopback fixtures. They require the pinned Playwright package and installed Chromium runtime.
 
-The suite covers Core lifecycle behavior, adapter contracts, scope enforcement, request safety and TLS, budget accounting, detector behavior, Phase 5 safe SQLi verification (51 tests), Phase 6 isolated Chromium reflected-XSS verification (25 tests), Phase 7 asset intelligence/exploration ledger/persistence/hardening (12 tests), Phases 8–13 model routing, planner/workers, authz matrix, extended verifiers, WAF comparison, retest, SARIF 2.1.0, and benchmarks, plus Phases 14–17 lab manifest validation, taxonomy/coverage completion, safe Command Injection (13 scenarios), and unified CLI `assess`/`retest` E2E + SARIF source-hints tests. On Windows Python 3.10.11, the Phase 17 suite passes **357 tests** (`112.59s`, 0 failures, 0 skips, 0 warnings); `compileall` passed.
+The suite covers Core lifecycle behavior, adapter contracts, scope enforcement, request safety and TLS, budget accounting, detector behavior, Phase 5 safe SQLi verification (51 tests), Phase 6 isolated Chromium reflected-XSS verification (25 tests), Phase 7 asset intelligence/exploration ledger/persistence/hardening (12 tests), Phases 8–13 model routing, planner/workers, authz matrix, extended verifiers, WAF comparison, retest, SARIF 2.1.0, and benchmarks, plus Phases 14–20 lab manifest validation, taxonomy/coverage completion, safe Command Injection (13 scenarios), unified CLI `assess`/`retest` E2E + SARIF source-hints, governed session CLI (`5` tests), governed Nuclei adapter (`6` tests), and SPA exposure signature validation (`2` tests) — **370 tests total**. On Windows Python 3.10.11 with 12 live Docker containers running and an external `:11434` host poller causing occasional loopback `ConnectError`s, `tests/conftest.py` eliminated all `WinError 10055` / `ProactorEventLoop` setup errors (`0` errors, `0` warnings across three full runs of `369 passed, 1 failed` each, with every affected test passing standalone and in the other runs — see [`docs/phase18-audit.md`](docs/phase18-audit.md)). `compileall` passed (`0`).
 
 ## Security and safety design
 

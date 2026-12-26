@@ -1,7 +1,7 @@
 {
   "allowed_hosts": ["127.0.0.1"],
   "allowed_schemes": ["http"],
-  "allowed_ports": [13000, 18080, 18081, 18888, 19000],
+  "allowed_ports": [13000, 18080, 18081, 18888, 19000, 19099],
   "allowed_path_prefixes": ["/"],
   "excluded_path_prefixes": ["/logout"],
   "allowed_methods": ["GET", "POST"],
