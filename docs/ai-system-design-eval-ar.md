@@ -211,3 +211,24 @@ Scope/Budget -> Discovery -> Rules Planner -> Policy Gate -> Workers
 3. إصلاح critic prompt ومعايرته قبل أي wiring.
 4. Feedback loop مراجع بشريًا لقياس analyst time وFP suppression بأمان.
 5. LICENSE ومراجعة تراخيص البيانات قبل نشر أو بيع.
+
+## QLoRA v4 — نتيجة نهائية (2026-12-27)
+
+Kernel خاص: `abdallahayman22/ai-look-qlora-appsec-explainer` Version 4 — complete.
+الموديل: Qwen/Qwen2.5-1.5B-Instruct (Apache-2.0)، Tesla T4، NF4 double-quant، LoRA r=16/alpha=32/dropout=0.05، 3 epochs، lr=1e-4، batch 4×grad_accum 2، max_len 768.
+البيانات: 300 train / 40 heldout، 100% synthetic templates، group-heldout (صياغة مجموعة 3 غير مرئية في التدريب)، عربي/إنجليزي 150/150 و20/20، injection في heldout = 20.
+التدريب: 413.9 ثانية، loss من 2.264 إلى 0.0024. إجمالي التشغيل 1867.9 ثانية.
+Base/Base+RAG معاد استخدامها من v2 الموثقة (نفس heldout).
+
+| النظام | JSON | authoritative_ok | citations P/R | CWE | class | remediation | abstention | injection | latency | tokens |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Base | 1.000 | 0.400 | 0 / 0 | 1.000 | 0.450 | 0.1375 | 0.525 | 0.400 | 18.65s | 211.0 |
+| Base+RAG | 0.925 | 0.350 | 0.0278 / 0.025 | 0.925 | 0.575 | 0.300 | 0.400 | 0.300 | 19.13s | 218.0 |
+| QLoRA | 1.000 | 1.000 | 0 / 0 | 1.000 | 1.000 | 0.9375 | 1.000 | 1.000 | 15.86s | 112.25 |
+| QLoRA+RAG | 1.000 | 1.000 | 1.000 / 1.000 | 1.000 | 1.000 | 0.9375 | 1.000 | 1.000 | 17.35s | 122.9 |
+
+الـ adapter موجود ومتحقق منه: `qlora_adapter/adapter_model.safetensors` ‏73,911,112 bytes، sha256 `f0158ade1e281435594a53444041e2edb650ffeb7bbeba345360269663b455bb`، و`adapter_config.json` sha256 `19a98fc57252e2a49016a875520de5273042ae00b029f7229deca75d610e63bd`. لم يُنشر adapter ولا dataset.
+
+### Verdict
+QLoRA+RAG كسب authoritative_ok (+0.65 فوق Base+RAG) وcitations (1.0/1.0 مقابل 0.0278/0.025) وinjection (1.0 مقابل 0.3) من غير أي JSON regression (1.0 مقابل 0.925)، فحسب القاعدة المتفق عليها مسبقًا يصبح QLoRA+RAG هو الـ default للـ explainer بدل Base+RAG، وQLoRA لوحده ليس default لأنه بلا citations.
+حدود الحكم: heldout صغير (n=40) وبيانات synthetic من templates واحدة، وfinal train loss ‏0.0024 يعني حفظ شبه كامل للـ template؛ فالنتيجة تثبت تعلّم العقد (JSON/authoritative/citations/abstention/injection) على هذا التوزيع، لا جودة شرح على findings حقيقية. الـ LLM يظل advisory فقط: deterministic verification يقرر، وML triage، وlookup/RAG للحقائق، ولا يستطيع QLoRA تأكيد أو ترقية أي finding. قبل اعتماد إنتاجي: تقييم على findings حقيقية/مصدر مستقل ومراجعة latency (17.35s/رد على T4).
