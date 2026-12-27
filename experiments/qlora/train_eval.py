@@ -223,7 +223,10 @@ def prompt_for(ex, with_rag):
 
 
 PINNED = {"transformers":"4.53.3","peft":"0.16.0","accelerate":"1.8.1",
-          "bitsandbytes":"0.46.1","trl":"0.19.1"}
+          # v3 crash: Kaggle PyTorch is CUDA 13.0; bnb 0.46.1 ships no
+          # libbitsandbytes_cuda130.so (max 12.9). 0.48.2 ships a CUDA 13.0
+          # Linux build incl. sm75 (Tesla T4).
+          "bitsandbytes":"0.48.2","trl":"0.19.1"}
 # v2 documented Base/Base+RAG metrics (same heldout n=40, same prompts/decoding).
 # Reused so a QLoRA crash can never again waste ~27min of Base evals first.
 BASE_V2 = {"n":40,"json_validity":1.0,"authoritative_ok":0.4,"authoritative_violations":24,
@@ -283,6 +286,18 @@ def main():
     from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
     print("GPU", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "NONE", flush=True)
     assert torch.cuda.is_available(), "no GPU"
+    # Fail fast (before model download) if the bnb native CUDA binary does
+    # not match Kaggle's PyTorch CUDA version -- the exact v3 crash.
+    STATE["torch_version"] = torch.__version__
+    STATE["torch_cuda"] = torch.version.cuda
+    write_state()
+    print("TORCH", torch.__version__, "CUDA", torch.version.cuda, flush=True)
+    import bitsandbytes as bnb_lib
+    _probe = torch.randn(64, 64, device="cuda", dtype=torch.float16)
+    _q, _qs = bnb_lib.functional.quantize_4bit(_probe, quant_type="nf4")
+    torch.cuda.synchronize()
+    print("BNB_SMOKE_OK", tuple(_q.shape), flush=True)
+    del _probe, _q, _qs
 
     torch.manual_seed(SEED)
     tok = AutoTokenizer.from_pretrained(MODEL_ID)
@@ -303,6 +318,8 @@ def main():
         eval_path = os.path.join(OUT, f"eval_{label}.jsonl")
         eval_f = open(eval_path,"w",encoding="utf-8")
         model.eval()
+        try: model.gradient_checkpointing_disable()
+        except Exception: pass
         model.config.use_cache = True
         device = next(model.parameters()).device
         for i, ex in enumerate(examples):
@@ -389,7 +406,8 @@ def main():
         gradient_accumulation_steps=2, num_train_epochs=3, learning_rate=1e-4,
         lr_scheduler_type="cosine", warmup_ratio=0.03, logging_steps=5, save_strategy="epoch", save_only_model=True,
         fp16=True, report_to=[], seed=SEED, optim="paged_adamw_8bit",
-        remove_unused_columns=False, dataloader_pin_memory=False, dataloader_num_workers=0,
+        remove_unused_columns=False, label_names=["labels"],
+        dataloader_pin_memory=False, dataloader_num_workers=0,
         gradient_checkpointing=True, gradient_checkpointing_kwargs={"use_reentrant": False})
     set_stage("qlora_training")
     trainer = Trainer(model=model, args=args, train_dataset=enc, data_collator=collate)
