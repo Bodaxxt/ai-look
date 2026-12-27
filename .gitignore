@@ -57,3 +57,7 @@ website/dist/
 .npm-cache/
 .tmp/
 website/*.tsbuildinfo
+
+# Scanner evidence dataset raw rows (private, outside Git; see docs/evidence-dataset-card.md)
+data/evidence-dataset/
+evidence-dataset.jsonl
