@@ -278,6 +278,7 @@ def run_ml_rag_pipeline(
     rag_index: Optional[RagIndex] = None,
     knowledge: Any = None,
     llm: Optional[OpenAICompatibleLLM] = None,
+    llm_chain: Any = None,
     ml_triage: Optional[MLTriage] = None,
     use_ml: bool = False,
     use_rag: bool = True,
@@ -326,15 +327,27 @@ def run_ml_rag_pipeline(
             cve_ids=cve_ids, cwe_ids=cwe_ids, osv_ids=osv_ids
         )
 
-    report = generate_report(
-        findings=annotated,
-        coverage=list(coverage or []),
-        enrichment=enrichment,
-        rag_results=list(flat_results.values()),
-        language=language,
-        audience=audience,
-        llm=llm or OpenAICompatibleLLM(enabled=False),
-    )
+    if llm_chain is not None:
+        # Ordered QLoRA -> Groq -> deterministic chain (llm_serving); each
+        # attempt passes the same validator/citation allowlist.
+        report = llm_chain.generate(
+            findings=annotated,
+            coverage=list(coverage or []),
+            enrichment=enrichment,
+            rag_results=list(flat_results.values()),
+            language=language,
+            audience=audience,
+        )
+    else:
+        report = generate_report(
+            findings=annotated,
+            coverage=list(coverage or []),
+            enrichment=enrichment,
+            rag_results=list(flat_results.values()),
+            language=language,
+            audience=audience,
+            llm=llm or OpenAICompatibleLLM(enabled=False),
+        )
     after = [
         {field: finding.get(field) for field in _AUTHORITY_FIELDS}
         for finding in annotated
@@ -351,7 +364,7 @@ def run_ml_rag_pipeline(
             "ml_enabled": bool(use_ml and ml_triage is not None),
             "rag_enabled": bool(use_rag),
             "enrichment_enabled": bool(enrich and knowledge is not None),
-            "llm_enabled": bool(llm and llm.enabled),
+            "llm_enabled": bool((llm and llm.enabled) or (llm_chain is not None and llm_chain.enabled)),
             "authoritative_fields_unchanged": True,
             "ml_suggestions_are_advisory": True,
         },

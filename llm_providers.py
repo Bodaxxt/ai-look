@@ -6,7 +6,8 @@ environment variable named by each profile and are never stored in config.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from typing import Mapping
 from typing import Any, Dict, Iterable, Optional
 
 
@@ -123,8 +124,8 @@ PROFILES: Dict[str, LLMProviderProfile] = {
         model="ai-look-qlora-qwen2.5-1.5b",
         enabled=False,
         timeout_seconds=300.0,
-        purpose="Experimental QLoRA adapter served locally; disabled until held-out evaluation beats Base+RAG.",
-        notes="Adapter training/evaluation: experiments/qlora/. Kaggle kernel abdallahayman22/ai-look-qlora-appsec-explainer was queued at last check; no superiority claim.",
+        purpose="QLoRA adapter (Qwen2.5-1.5B) explainer; first link of the serving chain when an endpoint is configured.",
+        notes="v4 synthetic held-out n=40: QLoRA+RAG won the contract test (see docs/ai-system-design-eval-ar.md); weights are NOT in this repo. Disabled until AI_LOOK_QLORA_BASE_URL points at a server actually serving the adapter; see llm_serving.py + docs/qlora-serving.md.",
     ),
 }
 
@@ -140,3 +141,58 @@ def get_profile(name: Optional[str]) -> LLMProviderProfile:
     except KeyError as exc:
         choices = ", ".join(sorted(PROFILES))
         raise ValueError(f"Unknown LLM profile '{name}'. Choices: {choices}") from exc
+
+
+def _truthy(value) -> bool:
+    return (value or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def resolve_profile(name, environ=None) -> LLMProviderProfile:
+    """Profile with environment overrides applied (config/env only).
+
+    QLoRA serving is configured purely through the environment:
+    ``AI_LOOK_QLORA_BASE_URL`` (OpenAI-compatible endpoint),
+    ``AI_LOOK_QLORA_MODEL``, ``AI_LOOK_QLORA_TIMEOUT_SECONDS`` and
+    ``AI_LOOK_QLORA_API_KEY`` (secret value, env only).  Setting the base
+    URL is the opt-in that enables the profile.  Groq timeout can be
+    tightened with ``AI_LOOK_GROQ_TIMEOUT_SECONDS``.  No secret ever
+    enters a profile object or its public dict.
+    """
+    env = os.environ if environ is None else environ
+    profile = get_profile(name)
+    if profile.name == "qlora-qwen25-1.5b":
+        base_url = (env.get("AI_LOOK_QLORA_BASE_URL") or "").strip()
+        model = (env.get("AI_LOOK_QLORA_MODEL") or "").strip()
+        timeout_raw = (env.get("AI_LOOK_QLORA_TIMEOUT_SECONDS") or "").strip()
+        overrides = {}
+        if base_url:
+            overrides["base_url"] = base_url.rstrip("/")
+            overrides["enabled"] = True
+        elif _truthy(env.get("AI_LOOK_QLORA_ENABLED")):
+            overrides["enabled"] = True
+        if model:
+            overrides["model"] = model
+        if timeout_raw:
+            try:
+                overrides["timeout_seconds"] = min(max(float(timeout_raw), 1.0), 600.0)
+            except ValueError:
+                pass
+        # The adapter endpoint may require a bearer key; name the env var,
+        # never the value.  Local servers usually need none: only require
+        # it when the operator explicitly names a key env var.
+        key_env = (env.get("AI_LOOK_QLORA_API_KEY_ENV") or "").strip()
+        if key_env:
+            overrides["api_key_env"] = key_env
+        if overrides:
+            profile = replace(profile, **overrides)
+    elif profile.name == "groq-qwen":
+        timeout_raw = (env.get("AI_LOOK_GROQ_TIMEOUT_SECONDS") or "").strip()
+        if timeout_raw:
+            try:
+                profile = replace(
+                    profile,
+                    timeout_seconds=min(max(float(timeout_raw), 1.0), 600.0),
+                )
+            except ValueError:
+                pass
+    return profile

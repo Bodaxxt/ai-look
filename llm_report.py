@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from typing import Any, Callable, Dict, List, Optional
 
 import httpx
@@ -446,6 +447,13 @@ def generate_report(
             "generator": "deterministic-template",
             "llm_used": False,
             "validation_error": None,
+            "fallback_reason": "llm_disabled",
+            "latency_ms": 0.0,
+            "provenance": {
+                "llm_used": False, "generator": "deterministic-template",
+                "provider": "deterministic", "fallback_reason": "llm_disabled",
+                "latency_ms": 0.0, "attempts": [],
+            },
             "injection_flags": _injection_flags(findings, rag_results or []),
         }
     allowed = _allowed_citations(enrichment, rag_results or [])
@@ -482,6 +490,7 @@ def generate_report(
         f"{json.dumps(untrusted, ensure_ascii=False)}\n"
         "</untrusted_data>"
     )
+    started = time.perf_counter()
     try:
         content = llm.complete_json(
             [{"role": "system", "content": system}, {"role": "user", "content": user}]
@@ -497,19 +506,43 @@ def generate_report(
             raise ValueError(error or "validation_failed")
         report.generator = f"llm:{llm.model}"
         report.requires_human_review = True
+        latency_ms = round((time.perf_counter() - started) * 1000, 3)
         return {
             "report": report.model_dump(mode="json"),
             "generator": report.generator,
             "llm_used": True,
             "validation_error": None,
+            "fallback_reason": None,
+            "latency_ms": latency_ms,
+            "provenance": {
+                "llm_used": True, "generator": report.generator,
+                "provider": getattr(llm, "provider", "custom"),
+                "fallback_reason": None, "latency_ms": latency_ms,
+                "attempts": [{"provider": getattr(llm, "provider", "custom"),
+                              "outcome": "used", "reason": None,
+                              "latency_ms": latency_ms}],
+            },
             "injection_flags": _injection_flags(findings, rag_results or []),
         }
     except Exception as exc:
+        latency_ms = round((time.perf_counter() - started) * 1000, 3)
+        reason = f"{type(exc).__name__}:{exc}"
         return {
             "report": fallback.model_dump(mode="json"),
             "generator": "deterministic-template-fallback",
             "llm_used": False,
-            "validation_error": f"{type(exc).__name__}:{exc}",
+            "validation_error": reason,
+            "fallback_reason": reason,
+            "latency_ms": latency_ms,
+            "provenance": {
+                "llm_used": False,
+                "generator": "deterministic-template-fallback",
+                "provider": "deterministic", "fallback_reason": reason,
+                "latency_ms": latency_ms,
+                "attempts": [{"provider": getattr(llm, "provider", "custom"),
+                              "outcome": "failed", "reason": reason,
+                              "latency_ms": latency_ms}],
+            },
             "injection_flags": _injection_flags(findings, rag_results or []),
         }
 
