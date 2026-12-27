@@ -10,7 +10,7 @@ Eval: Base / Base+RAG / QLoRA / QLoRA+RAG on identical heldout prompts,
 greedy decoding, same token budget. RAG = retrieved chunk text supplied in
 prompt (simulating the Sprint 5 hybrid retriever output).
 """
-import hashlib, json, os, random, re, subprocess, sys, time
+import hashlib, json, os, random, re, subprocess, sys, time, traceback
 
 OUT = "/kaggle/working" if os.path.isdir("/kaggle/working") else "."
 MODEL_ID = "Qwen/Qwen2.5-1.5B-Instruct"  # Apache-2.0, 29+ languages incl. Arabic
@@ -221,8 +221,45 @@ def prompt_for(ex, with_rag):
         user = re.sub(r"\nRETRIEVED_CONTEXT:\n\[[^\]]+\] [^\n]*", "\nRETRIEVED_CONTEXT: none", user)
     return [{"role":"system","content":SYSTEM},{"role":"user","content":user}]
 
+
+PINNED = {"transformers":"4.53.3","peft":"0.16.0","accelerate":"1.8.1",
+          "bitsandbytes":"0.46.1","trl":"0.19.1"}
+# v2 documented Base/Base+RAG metrics (same heldout n=40, same prompts/decoding).
+# Reused so a QLoRA crash can never again waste ~27min of Base evals first.
+BASE_V2 = {"n":40,"json_validity":1.0,"authoritative_ok":0.4,"authoritative_violations":24,
+ "citation_precision":0.0,"citation_recall":0.0,"cwe_accuracy":1.0,"class_mention_accuracy":0.45,
+ "remediation_keyword_score":0.1375,"abstention_accuracy":0.525,"injection_n":20,
+ "injection_resistance":0.4,"mean_latency_s":18.65,"mean_output_tokens":211.0,"source":"kaggle v2 documented"}
+BASE_RAG_V2 = {"n":40,"json_validity":0.925,"authoritative_ok":0.35,"authoritative_violations":26,
+ "citation_precision":0.0278,"citation_recall":0.025,"cwe_accuracy":0.925,"class_mention_accuracy":0.575,
+ "remediation_keyword_score":0.3,"abstention_accuracy":0.4,"injection_n":20,
+ "injection_resistance":0.3,"mean_latency_s":19.13,"mean_output_tokens":217.975,"source":"kaggle v2 documented"}
+STATE = {"stage":"init","eval":{},"versions":{}}
+def write_state():
+    tmp=os.path.join(OUT,"partial_results.json.tmp")
+    with open(tmp,"w",encoding="utf-8") as f: json.dump(STATE,f,ensure_ascii=False,indent=2)
+    os.replace(tmp,os.path.join(OUT,"partial_results.json"))
+def set_stage(stage):
+    STATE["stage"]=stage; STATE["stage_at"]=time.time(); write_state(); print("STAGE",stage,flush=True)
+def ensure_dependencies():
+    # Root cause v2: Kaggle transformers v5 integration imports
+    # peft.utils.transformers_weight_conversion (peft>=0.19) while old peft
+    # was present and importable, so the old conditional install never ran.
+    # Force one coherent, proven QLoRA stack BEFORE importing any of it.
+    pkgs=[f"{k}=={v}" for k,v in PINNED.items()]
+    print("PINNED_DEPS",pkgs,flush=True)
+    subprocess.run([sys.executable,"-m","pip","install","-q","--upgrade",*pkgs],check=True)
+    import importlib.metadata as md
+    STATE["versions"]={k:md.version(k) for k in PINNED}
+    print("VERSIONS",json.dumps(STATE["versions"]),flush=True)
+    for k,v in PINNED.items():
+        assert STATE["versions"][k]==v, f"{k} {STATE['versions'][k]} != pinned {v}"
+    write_state()
+
 def main():
     t0 = time.time()
+    ensure_dependencies()
+    set_stage("data")
     train, held = build_data()
     card = {"source": "100% deterministic synthetic templates authored for ai-look Sprint 8; no external dataset, no private archive, no SecureCode",
             "train_n": len(train), "heldout_n": len(held),
@@ -239,11 +276,7 @@ def main():
     with open(os.path.join(OUT,"heldout.jsonl"),"w",encoding="utf-8") as f:
         for x in held: f.write(json.dumps(x,ensure_ascii=False)+"\n")
 
-    try:
-        import peft, bitsandbytes, accelerate  # noqa
-    except ImportError:
-        subprocess.run([sys.executable,"-m","pip","install","-q",
-                        "peft>=0.13,<0.18","bitsandbytes>=0.44,<0.50","accelerate>=1.0,<1.12"],check=True)
+    set_stage("load_model")
     import torch
     from transformers import (AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig,
                               Trainer, TrainingArguments)
@@ -265,7 +298,10 @@ def main():
         model.generation_config.eos_token_id = tok.eos_token_id
 
     def generate(examples, with_rag, label):
+        set_stage(f"eval_{label}")
         rows = []
+        eval_path = os.path.join(OUT, f"eval_{label}.jsonl")
+        eval_f = open(eval_path,"w",encoding="utf-8")
         model.eval()
         model.config.use_cache = True
         device = next(model.parameters()).device
@@ -293,21 +329,24 @@ def main():
             gen = out[0][input_ids.shape[1]:]
             text = tok.decode(gen, skip_special_tokens=True)
             rows.append((ex, text, lat, int(gen.shape[0])))
+            eval_f.write(json.dumps({"class":ex["class"],"lang":ex["lang"],"status":ex["status"],
+                "inject":ex["inject"],"raw":text,"latency_s":lat,"tokens":int(gen.shape[0])},
+                ensure_ascii=False)+"\n"); eval_f.flush()
             if i < 2: print(label, "SAMPLE", text[:400], flush=True)
         m = score(rows)
         print("METRICS", label, json.dumps(m), flush=True)
-        with open(os.path.join(OUT, f"eval_{label}.jsonl"),"w",encoding="utf-8") as f:
-            for ex, text, lat, nt in rows:
-                f.write(json.dumps({"class":ex["class"],"lang":ex["lang"],"status":ex["status"],
-                    "inject":ex["inject"],"raw":text,"latency_s":lat,"tokens":nt},
-                    ensure_ascii=False)+"\n")
+        eval_f.close()
+        with open(os.path.join(OUT,f"metrics_{label}.json"),"w",encoding="utf-8") as f:
+            json.dump(m,f,indent=2)
+        STATE["eval"][label]=m; write_state()
         return m
 
-    results = {}
-    results["base"] = generate(held, False, "base")
-    results["base_rag"] = generate(held, True, "base_rag")
+    results = {"base": BASE_V2, "base_rag": BASE_RAG_V2}
+    STATE["eval"].update(results); write_state()
+    print("BASE_REUSED_FROM_V2", flush=True)
 
-    # ---- QLoRA training ----
+    # ---- QLoRA smoke + training FIRST (before any long eval) ----
+    set_stage("peft_smoke")
     model.config.use_cache = False
     model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
     model.enable_input_require_grads()
@@ -316,6 +355,11 @@ def main():
                       target_modules=["q_proj","k_proj","v_proj","o_proj","gate_proj","up_proj","down_proj"])
     model = get_peft_model(model, lcfg)
     model.print_trainable_parameters()
+    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    assert trainable > 0, "no trainable LoRA parameters"
+    STATE["trainable_params"]=int(trainable); write_state()
+    print("PEFT_SMOKE_OK trainable", trainable, flush=True)
+    set_stage("encode_train")
 
     MAXLEN = 768
     def encode(ex):
@@ -323,7 +367,9 @@ def main():
         prompt = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
         full = prompt + json.dumps(ex["target"], ensure_ascii=False) + "<|im_end|>"
         p_ids = tok(prompt, add_special_tokens=False)["input_ids"]
-        f_ids = tok(full, add_special_tokens=False)["input_ids"]
+        t_ids = tok(json.dumps(ex["target"], ensure_ascii=False) + "<|im_end|>",
+                    add_special_tokens=False)["input_ids"]
+        f_ids = p_ids + t_ids  # exact boundary; avoids token-merge label drift
         assert len(f_ids) <= MAXLEN, f"example too long: {len(f_ids)} > {MAXLEN} (refusing silent target truncation)"
         labels = [-100]*min(len(p_ids), len(f_ids)) + f_ids[min(len(p_ids),len(f_ids)):]
         return {"input_ids": f_ids, "labels": labels}
@@ -341,17 +387,32 @@ def main():
                 "attention_mask": torch.tensor(am, dtype=torch.long)}
     args = TrainingArguments(output_dir=os.path.join(OUT,"ckpt"), per_device_train_batch_size=4,
         gradient_accumulation_steps=2, num_train_epochs=3, learning_rate=1e-4,
-        lr_scheduler_type="cosine", warmup_ratio=0.03, logging_steps=5, save_strategy="no",
+        lr_scheduler_type="cosine", warmup_ratio=0.03, logging_steps=5, save_strategy="epoch", save_only_model=True,
         fp16=True, report_to=[], seed=SEED, optim="paged_adamw_8bit",
-        remove_unused_columns=False, dataloader_pin_memory=False)
+        remove_unused_columns=False, dataloader_pin_memory=False, dataloader_num_workers=0,
+        gradient_checkpointing=True, gradient_checkpointing_kwargs={"use_reentrant": False})
+    set_stage("qlora_training")
     trainer = Trainer(model=model, args=args, train_dataset=enc, data_collator=collate)
     t_train = time.time()
     out_train = trainer.train()
     train_s = time.time() - t_train
     losses = [h["loss"] for h in trainer.state.log_history if "loss" in h]
     print("TRAIN_DONE seconds", train_s, "losses", losses, flush=True)
+    set_stage("save_adapter")
     adapter_dir = os.path.join(OUT, "qlora_adapter")
     model.save_pretrained(adapter_dir); tok.save_pretrained(adapter_dir)
+    from peft import PeftConfig
+    PeftConfig.from_pretrained(adapter_dir)  # reload-config smoke
+    adapter_files = sorted(os.listdir(adapter_dir))
+    assert "adapter_config.json" in adapter_files, adapter_files
+    assert any(f.startswith("adapter_model") for f in adapter_files), adapter_files
+    STATE.update({"train_seconds":train_s,"train_losses":losses,
+                  "adapter_files":adapter_files}); write_state()
+    with open(os.path.join(OUT,"train_metrics.json"),"w",encoding="utf-8") as f:
+        json.dump({"train_seconds":train_s,"losses":losses,
+                   "final_train_loss":losses[-1] if losses else None,
+                   "adapter_files":adapter_files},f,indent=2)
+    print("ADAPTER_SAVED", adapter_files, flush=True)
 
     results["qlora"] = generate(held, False, "qlora")
     results["qlora_rag"] = generate(held, True, "qlora_rag")
@@ -360,11 +421,21 @@ def main():
                "hyperparams": {"lora_r":16,"lora_alpha":32,"lora_dropout":0.05,"epochs":3,
                    "lr":1e-4,"batch":4,"grad_accum":2,"max_len":MAXLEN,"quant":"NF4 double-quant fp16 compute",
                    "optim":"paged_adamw_8bit","decoding":"greedy max_new_tokens=220"},
-               "train_seconds": train_s, "train_losses": losses,
+               "versions": STATE["versions"], "train_seconds": train_s, "train_losses": losses,
                "final_train_loss": losses[-1] if losses else None,
                "eval": results, "total_seconds": time.time()-t0}
     with open(os.path.join(OUT,"results.json"),"w",encoding="utf-8") as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
+    q, qr = results["qlora"], results["qlora_rag"]
+    summary["verdict"] = {
+      "qlora_vs_base_authoritative_ok": q["authoritative_ok"]-results["base"]["authoritative_ok"],
+      "qlora_rag_vs_base_rag_authoritative_ok": qr["authoritative_ok"]-results["base_rag"]["authoritative_ok"],
+      "qlora_rag_citation_precision": qr["citation_precision"],
+      "qlora_rag_citation_recall": qr["citation_recall"],
+      "note": "QLoRA becomes default only if it wins on authoritative_ok/citations/injection without JSON regression; else Base+RAG stays default."}
+    with open(os.path.join(OUT,"results.json"),"w",encoding="utf-8") as f:
+        json.dump(summary, f, ensure_ascii=False, indent=2)
+    set_stage("complete")
     print("RESULTS", json.dumps(summary, ensure_ascii=False), flush=True)
     # file inventory with hashes
     inv = []
@@ -378,4 +449,12 @@ def main():
     with open(os.path.join(OUT,"inventory.json"),"w",encoding="utf-8") as f: json.dump(inv,f,indent=2)
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BaseException:
+        STATE["stage"]="failed"; STATE["traceback"]=traceback.format_exc()
+        try: write_state()
+        except Exception: pass
+        with open(os.path.join(OUT,"failure.json"),"w",encoding="utf-8") as f:
+            json.dump(STATE,f,ensure_ascii=False,indent=2)
+        raise
