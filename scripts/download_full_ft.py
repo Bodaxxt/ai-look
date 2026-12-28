@@ -28,14 +28,14 @@ def sha256(path: pathlib.Path) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="full-ft-download")
-    ap.add_argument("--parts", type=int, default=30)
+    ap.add_argument("--parts", type=int, default=119)
     args = ap.parse_args()
     out = pathlib.Path(args.out); out.mkdir(parents=True, exist_ok=True)
     zp = out / "ai-look-full-ft-explainer.zip"
     if not zp.exists():
         with zp.open("wb") as dst:
             for i in range(args.parts):
-                url = f"{RELEASE}/ai-look-full-ft-explainer.zip.part{i:02d}"
+                url = f"{RELEASE}/ai-look-full-ft-explainer.zip.part{i:03d}"
                 print("downloading", url, flush=True)
                 with urllib.request.urlopen(url) as r:
                     while True:
