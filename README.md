@@ -18,6 +18,7 @@ AI Look combines deterministic security checks with structured evidence, finding
 
 ## ▶ Try it — Team Leader Trial
 
+- **Live GPU demo (Hugging Face ZeroGPU, no setup):** https://abdallah-8-ai-look-qlora-explainer.hf.space/ — Space: https://huggingface.co/spaces/abdallah-8/ai-look-qlora-explainer (public Gradio, Running on ZERO; visitor GPU quota ~5 min/day free; demo endpoint, not permanent production serving)
 - **Fine-tuned QLoRA explainer in one click (Colab, free T4):** https://colab.research.google.com/github/Bodaxxt/ai-look/blob/main/notebooks/try_ai_look_qlora.ipynb
 - **Adapter download (GitHub Release):** https://github.com/Bodaxxt/ai-look/releases/tag/qlora-v4 — or use `models/qlora-adapter-v4/` in this repo.
 - **Full trial guide (English + Arabic):** [docs/TEAM_LEADER_TRIAL.md](docs/TEAM_LEADER_TRIAL.md)

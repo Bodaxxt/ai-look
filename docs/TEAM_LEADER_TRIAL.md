@@ -1,6 +1,8 @@
 # Team Leader Trial — AI Look (try everything in ~15 minutes)
 
 Repo: https://github.com/Bodaxxt/ai-look ·
+Live GPU demo: https://abdallah-8-ai-look-qlora-explainer.hf.space/ ·
+Space: https://huggingface.co/spaces/abdallah-8/ai-look-qlora-explainer ·
 Adapter release: https://github.com/Bodaxxt/ai-look/releases/tag/qlora-v4 ·
 Notebook (Colab): https://colab.research.google.com/github/Bodaxxt/ai-look/blob/main/notebooks/try_ai_look_qlora.ipynb ·
 Full report (PDF): docs/ai-system-report/AI-Look-AI-System-Report.pdf
@@ -8,8 +10,18 @@ Full report (PDF): docs/ai-system-report/AI-Look-AI-System-Report.pdf
 > **بالعربي بسرعة:** ده دليل تجربة كامل. أسرع طريق: افتح الـNotebook على Colab وشغّله (GPU مجاني)
 > عشان تجرب الـFine-Tuning نفسه، وبعدين شغّل المشروع محليًا بالأوامر اللي تحت عشان تشوف
 > الـUI والـML والـRAG والـPresets. الـQLoRA بيشرح بس؛ القرار دايمًا للـDeterministic Verifier.
+> وفيه Live GPU Demo جاهز على Hugging Face ZeroGPU من غير أي setup: https://abdallah-8-ai-look-qlora-explainer.hf.space/
 
 ## Path A — Try the fine-tuned model first (easiest, no local GPU)
+
+**Option 0: Live GPU demo (fastest — just open the link).** https://abdallah-8-ai-look-qlora-explainer.hf.space/
+Public Gradio Space on Hugging Face ZeroGPU (Running on ZERO), verified live with
+the default inputs: output preserved CONFIRMED/HIGH/CWE-89, citations
+`[cwe-89-sqli#0]`, `abstain=false` (~30s including GPU allocation + adapter
+download on first call). Visitor GPU quota applies (~5 min/day on free accounts),
+so keep runs short. This is a **live demo endpoint, not permanent production
+serving** — production still needs a paid GPU/vLLM host or a team server.
+Space page: https://huggingface.co/spaces/abdallah-8/ai-look-qlora-explainer
 
 **Option 1: Colab notebook (recommended).** Open the Colab link above, set
 Runtime → Change runtime type → T4 GPU, then Run all. It installs pinned deps,
@@ -75,7 +87,7 @@ Without a key everything still works: reports fall back to deterministic.
 
 | Default ON | Optional (opt-in) | Experimental / OFF |
 |---|---|---|
-| Deterministic verifier, Rules planner, Policy Gate, Classical ML triage, cache lookup, RAG, validator | QLoRA+RAG explainer (GPU endpoint or notebook), Groq fallback, live network lookup, Single-LLM proposer for unknown cases | Multi-Agent, Critic (repaired, unproven), new FP model (not shipped) |
+| Deterministic verifier, Rules planner, Policy Gate, Classical ML triage, cache lookup, RAG, validator | QLoRA+RAG explainer (live ZeroGPU demo, GPU endpoint, or notebook), Groq fallback, live network lookup, Single-LLM proposer for unknown cases | Multi-Agent, Critic (repaired, unproven), new FP model (not shipped) |
 
 ## Measured numbers (details in the PDF report)
 
@@ -94,3 +106,11 @@ Without a key everything still works: reports fall back to deterministic.
 - Groq 429: free-tier rate limit; deterministic fallback still produces the report.
 - License: base model Qwen2.5-1.5B-Instruct is Apache-2.0; project/adapter license
   is a pending team decision — no terms asserted yet.
+
+## Status notes
+
+- QLoRA fine-tuning: **COMPLETED** (v4 adapter trained, evaluated, hash-verified).
+- Live GPU demo endpoint: **DEPLOYED** on Hugging Face ZeroGPU (link above),
+  quota-limited demo, not permanent production serving.
+- Full fine-tuning comparison: **still queued/running on Kaggle** with an
+  auto-repair monitor — not completed yet; results will be added when measured.
