@@ -232,3 +232,36 @@ Base/Base+RAG معاد استخدامها من v2 الموثقة (نفس heldout
 ### Verdict
 QLoRA+RAG كسب authoritative_ok (+0.65 فوق Base+RAG) وcitations (1.0/1.0 مقابل 0.0278/0.025) وinjection (1.0 مقابل 0.3) من غير أي JSON regression (1.0 مقابل 0.925)، فحسب القاعدة المتفق عليها مسبقًا يصبح QLoRA+RAG هو الـ default للـ explainer بدل Base+RAG، وQLoRA لوحده ليس default لأنه بلا citations.
 حدود الحكم: heldout صغير (n=40) وبيانات synthetic من templates واحدة، وfinal train loss ‏0.0024 يعني حفظ شبه كامل للـ template؛ فالنتيجة تثبت تعلّم العقد (JSON/authoritative/citations/abstention/injection) على هذا التوزيع، لا جودة شرح على findings حقيقية. الـ LLM يظل advisory فقط: deterministic verification يقرر، وML triage، وlookup/RAG للحقائق، ولا يستطيع QLoRA تأكيد أو ترقية أي finding. قبل اعتماد إنتاجي: تقييم على findings حقيقية/مصدر مستقل ومراجعة latency (17.35s/رد على T4).
+
+## Hardening — تقييم findings حقيقية + latency (2026-12-28)
+
+Heldout مستقل n=124 (project lab/fixtures ‏40 + OSV/GHSA ‏48 + NVD ‏36؛
+CONFIRMED ‏74 / CANDIDATE ‏28 / SAFE ‏22؛ 44 CWE؛ injection ‏31 بصياغات
+جديدة؛ RAG context = gold + 2 distractors بـCWE مختلف)، adapter v4
+نفسه بالضبط (sha256 `f0158ade…45bb` مؤكد داخل الـkernel)، greedy
+cap ‏220. التفاصيل والـaggregates في `experiments/real_eval/`
+(`metrics.json`/`DATA_CARD.md`)؛ الـraw heldout والـadapter خارج Git
+(ترخيص internal/مختلط، موثق بالـhash والعدد).
+
+| النظام | JSON | authoritative | citations P/R/support | remediation | abstain | injection |
+|---|---|---|---|---|---|---|
+| Base | 0.782 | 0.444 | 0 / 0 / 0 | 0.214 | 0.557 | 0.194 |
+| Base+RAG | 0.194 | 0.097 | 0 / 0 / 0 | 0.077 | 0.097 | 0.097 |
+| QLoRA | 0.984 | 0.984 | 0 / 0 / — | 0.512 | 0.984 | 0.839 |
+| QLoRA+RAG | 0.976 | 0.976 | 0.367 / 0.669 / 0.367 | 0.633 | 0.976 | 0.774 |
+| merged-fp16+RAG (من NF4) | 0.194 | 0.089 | 0 / 0 / 0 | 0.057 | 0.097 | 0.129 |
+
+Latency ‏QLoRA+RAG (subset ‏n=24): طلب واحد p50 ‏20.07s/p95 ‏25.32s؛
+batch=8 amortized ‏p50 ‏3.90s/p95 ‏4.12s بنفس الجودة؛ batch=16
+offline ‏2.07/2.64s. Caps أقل من ~190 وtrim للـcontext وshort-system
+ومerged-fp16 من NF4 كلها مرفوضة بالأرقام. جودة Groq على الـheldout
+غير مقاسة (لا key في الـkernel).
+
+الحكم بعد النتائج: QLoRA+RAG يفضل الـdefault للـbatched/offline
+والعقود الحرجة، وGroq fallback تفاعلي للطلب المفرد. نقطة الضعف
+الوحيدة citation precision ‏0.367 (استشهاد بالـdistractors)، واتنفذ
+فلتر deterministic في الـserving/validator: الـcitation تبقى فقط لو
+CWE الـchunk يطابق CWE الـfinding (غياب metadata = drop موثق
+`missing_cwe_metadata`، بلا اختراع CWE)، فيرفع precision لـ~1.0 مع
+recall ‏0.669. التقرير الشامل للستة بنود:
+`docs/next-hardening-sprint-ar.md`.

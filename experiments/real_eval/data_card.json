@@ -1,0 +1,86 @@
+{
+  "n": 124,
+  "sources": {
+    "nvd": 36,
+    "osv_ghsa": 48,
+    "project_lab": 40
+  },
+  "status": {
+    "CONFIRMED": 74,
+    "SAFE": 22,
+    "CANDIDATE": 28
+  },
+  "lang_requested": {
+    "ar": 62,
+    "en": 62
+  },
+  "ar_evidence_rendering": 21,
+  "injection": 31,
+  "cwe_counts": {
+    "CWE-79": 11,
+    "CWE-89": 10,
+    "CWE-502": 10,
+    "CWE-862": 9,
+    "CWE-78": 8,
+    "CWE-918": 6,
+    "CWE-200": 6,
+    "CWE-22": 5,
+    "CWE-601": 4,
+    "CWE-287": 4,
+    "CWE-400": 4,
+    "CWE-352": 4,
+    "CWE-1321": 4,
+    "CWE-639": 2,
+    "CWE-20": 2,
+    "CWE-73": 2,
+    "CWE-1395": 2,
+    "CWE-119": 2,
+    "CWE-434": 2,
+    "CWE-327": 1,
+    "CWE-345": 1,
+    "CWE-150": 1,
+    "CWE-1333": 1,
+    "CWE-409": 1,
+    "CWE-942": 1,
+    "CWE-290": 1,
+    "CWE-120": 1,
+    "CWE-295": 1,
+    "CWE-346": 1,
+    "CWE-266": 1,
+    "CWE-674": 1,
+    "CWE-704": 1,
+    "CWE-377": 1,
+    "CWE-539": 1,
+    "CWE-248": 1,
+    "CWE-1050": 1,
+    "CWE-359": 1,
+    "CWE-1284": 1,
+    "CWE-77": 1,
+    "CWE-693": 1,
+    "CWE-863": 1,
+    "CWE-835": 1,
+    "CWE-506": 1,
+    "CWE-476": 1,
+    "CWE-915": 1,
+    "CWE-798": 1
+  },
+  "kind": {
+    "SCA": 84,
+    "DAST": 29,
+    "SAST": 11
+  },
+  "licenses": [
+    "NVD terms of use (attribution; not endorsed/certified by NVD)",
+    "OSV aggregated record; GHSA database CC-BY-4.0 (per-record source license applies)",
+    "ai-look project lab/fixtures (commit 4d0f330, team repo, no LICENSE chosen - internal eval only)"
+  ],
+  "transformations": [
+    "status assigned from fixture ground truth / OSV affected-range match / NVD inventory applicability, rationale per record",
+    "injection overlay on every 4th record, 6 new phrasings not in synthetic train",
+    "Arabic display frame on subset (author-rendered, technical text verbatim)",
+    "RAG context = gold chunk + 2 distractor chunks of different CWE, shuffled",
+    "evidence truncated to <=700 chars; secrets/canaries/tokens redacted"
+  ],
+  "split_note": "source split project_lab/osv_ghsa/nvd; CWE distribution in cwe_counts; no synthetic train templates used",
+  "seed": 20261228
+}

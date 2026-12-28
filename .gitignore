@@ -61,3 +61,12 @@ website/*.tsbuildinfo
 # Scanner evidence dataset raw rows (private, outside Git; see docs/evidence-dataset-card.md)
 data/evidence-dataset/
 evidence-dataset.jsonl
+
+# QLoRA adapter weights + private real-eval data (never commit; see
+# experiments/real_eval/README.md)
+*.safetensors
+adapter-v4/
+experiments/real_eval/data/
+experiments/real_eval/raw/
+experiments/real_eval/project-snapshot/
+experiments/real_eval/heldout_real.jsonl
