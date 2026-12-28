@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import os
 import threading
+from dataclasses import replace as _dc_replace
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -288,8 +289,11 @@ class ExplainerChain:
     is always the final, guaranteed result.
     """
 
-    def __init__(self, slots: Sequence[ProviderSlot]) -> None:
+    def __init__(self, slots: Sequence[ProviderSlot], *, batch_size: int = 8) -> None:
         self.slots = list(slots)
+        # Serving-side hint from the active preset/config; does not change
+        # client behaviour or accuracy.
+        self.batch_size = min(max(int(batch_size), 1), 64)
 
     @property
     def enabled(self) -> bool:
@@ -298,6 +302,7 @@ class ExplainerChain:
     def status(self) -> Dict[str, Any]:
         return {
             "chain": [slot.name for slot in self.slots] + ["deterministic"],
+            "batch_size": self.batch_size,
             "providers": [
                 {
                     "name": slot.name,
@@ -353,6 +358,7 @@ class ExplainerChain:
                     "fallback_reason": "; ".join(fallback_reasons) or None,
                     "latency_ms": round((time.perf_counter() - started) * 1000, 3),
                     "attempts": attempts,
+                    "batch_size": self.batch_size,
                 }
                 result["fallback_reason"] = result["provenance"]["fallback_reason"]
                 result["latency_ms"] = result["provenance"]["latency_ms"]
@@ -376,6 +382,7 @@ class ExplainerChain:
             "fallback_reason": "; ".join(fallback_reasons) or "no_provider_configured",
             "latency_ms": latency_ms,
             "attempts": attempts,
+            "batch_size": self.batch_size,
         }
         result["fallback_reason"] = result["provenance"]["fallback_reason"]
         result["latency_ms"] = latency_ms
@@ -423,6 +430,7 @@ def build_explainer_chain(
     probe_adapter: bool = True,
     transports: Optional[Mapping[str, Callable[[Dict[str, Any]], Dict[str, Any]]]] = None,
     breakers: Optional[Mapping[str, CircuitBreaker]] = None,
+    batch_size: Optional[int] = None,
 ) -> ExplainerChain:
     """Build the default QLoRA -> Groq chain from env + profiles.
 
@@ -437,6 +445,8 @@ def build_explainer_chain(
     slots: List[ProviderSlot] = []
 
     cfg = AdapterServingConfig.from_env(env)
+    if batch_size is not None:
+        cfg = _dc_replace(cfg, batch_size=min(max(int(batch_size), 1), 64))
     readiness = adapter_readiness(cfg, environ=env, probe=probe_adapter)
     if readiness["ready"] or (
         not probe_adapter and cfg.enabled and cfg.base_url
@@ -461,17 +471,20 @@ def build_explainer_chain(
         transport=transports.get(GROQ_PROFILE),
         breaker=breakers.get(GROQ_PROFILE),
     ))
-    return ExplainerChain(slots)
+    return ExplainerChain(slots, batch_size=cfg.batch_size)
 
 
 def serving_status(
     environ: Optional[Mapping[str, str]] = None,
     *,
     probe: bool = True,
+    batch_size: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Secret-free health/readiness snapshot for CLI/API surfaces."""
     env = os.environ if environ is None else environ
     cfg = AdapterServingConfig.from_env(env)
+    if batch_size is not None:
+        cfg = _dc_replace(cfg, batch_size=min(max(int(batch_size), 1), 64))
     readiness = adapter_readiness(cfg, environ=env, probe=probe)
     groq = resolve_profile(GROQ_PROFILE, env)
     return {

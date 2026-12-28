@@ -68,6 +68,7 @@ from adapters.shared.ai.orchestration import (
 from core_engine import DatabaseManager, FindingsPipeline
 from reporting.reporter import Reporter
 
+from .ai_control import DEFAULT_PRESET, PRESET_IDS, build_components, preset_config
 from .schemas import (
     AddMissionTaskRequest,
     CreateMissionRequest,
@@ -181,6 +182,9 @@ class AILookApplicationService:
         self._ai_connected = False
         self._enricher = None
         self._knowledge_updater = None
+        # Runtime AI preset state (not persisted): applying a preset really
+        # mutates enricher lookup mode + report defaults below.
+        self._ai_preset = DEFAULT_PRESET
         self._ai_lock = asyncio.Lock()
 
     async def startup(self) -> None:
@@ -246,6 +250,7 @@ class AILookApplicationService:
             from enrichment import EnrichmentOptions, FindingEnricher
             self._enricher = FindingEnricher(EnrichmentOptions(
                 workspace_root=str(self.workspace_root),
+                lookup_mode=preset_config(self._ai_preset)["lookup_mode"],
             ))
         return self._enricher
 
@@ -270,6 +275,52 @@ class AILookApplicationService:
             knowledge = {"error": type(exc).__name__}
         return {"enrichment": enrichment, "knowledge": knowledge, "llm": llm_status()}
 
+    # ------------------------------------------------------- AI Control Center
+    def apply_ai_preset(self, preset: str) -> Dict[str, Any]:
+        """Apply a preset to live runtime state (lookup mode + report defaults).
+
+        Multi-agent/critic are never enabled by a preset.
+        """
+        if preset not in PRESET_IDS:
+            raise ServiceError(400, "UNKNOWN_PRESET", f"Unknown AI preset: {preset}")
+        cfg = preset_config(preset)
+        self._ai_preset = preset
+        enricher = self.enricher()
+        if enricher.options.lookup_mode != cfg["lookup_mode"]:
+            enricher.options.lookup_mode = cfg["lookup_mode"]
+            # KnowledgeService bakes offline= at construction; drop the cached
+            # instance so the next lookup really uses the new mode.
+            enricher._knowledge = None
+            enricher._knowledge_tried = False
+        self._emit_event("ai_preset_applied", {"preset": preset,
+                                                "lookup_mode": cfg["lookup_mode"]})
+        return self.ai_control_center()
+
+    def ai_control_center(self) -> Dict[str, Any]:
+        stack = self.ai_stack_status()
+        cfg = preset_config(self._ai_preset)
+        return {
+            "active_preset": self._ai_preset,
+            "presets": [preset_config(pid) for pid in PRESET_IDS],
+            "config": {
+                "lookup_mode": self.enricher().options.lookup_mode,
+                "report": cfg["report"],
+                "batch_size": cfg["batch_size"],
+                "batch_note": "Serving-side hint threaded into the adapter config; "
+                              "batch does not affect accuracy (identical quality at batch=8).",
+                "multi_agent_enabled": False,
+                "critic_enabled_by_preset": False,
+            },
+            "components": build_components(
+                preset=self._ai_preset,
+                enrichment=stack.get("enrichment") or {},
+                knowledge=stack.get("knowledge") or {},
+                llm=stack.get("llm") or {},
+                license_present=(self.workspace_root / "LICENSE").is_file(),
+            ),
+            "serving": (stack.get("llm") or {}).get("serving"),
+        }
+
     async def get_finding_enrichment(self, finding_id: str) -> Dict[str, Any]:
         listing = await self.list_findings(include_artifacts=True)
         for item in listing["confirmed_findings"] + listing["unverified_candidates"]:
@@ -290,6 +341,23 @@ class AILookApplicationService:
 
     async def generate_project_report(self, req) -> Dict[str, Any]:
         from ai_bridge import generate_validated_report
+        preset_applied = None
+        if getattr(req, "preset", None):
+            # A preset in the request is applied to runtime state first and
+            # honestly overrides use_llm/llm_profile for this report.
+            self.apply_ai_preset(req.preset)
+            preset_applied = req.preset
+        cfg = preset_config(self._ai_preset)
+        if preset_applied:
+            use_llm = bool(cfg["report"]["use_llm"])
+            llm_profile = cfg["report"]["llm_profile"]
+        elif req.use_llm is None:
+            # Unspecified: current preset's report defaults decide.
+            use_llm = bool(cfg["report"]["use_llm"])
+            llm_profile = cfg["report"]["llm_profile"]
+        else:
+            use_llm = bool(req.use_llm)
+            llm_profile = req.llm_profile
         db = DatabaseManager(self.db_path)
         await db.connect()
         try:
@@ -300,12 +368,26 @@ class AILookApplicationService:
         result = await asyncio.to_thread(
             generate_validated_report, findings,
             language=req.language, audience=req.audience,
-            use_llm=req.use_llm, llm_profile=req.llm_profile,
-            enricher=self.enricher(),
+            use_llm=use_llm, llm_profile=llm_profile,
+            enricher=self.enricher(), batch_size=cfg["batch_size"],
         )
+        result["preset"] = self._ai_preset
+        result["preset_applied"] = preset_applied
+        result["preset_config"] = {
+            "lookup_mode": self.enricher().options.lookup_mode,
+            "use_llm": use_llm,
+            "llm_profile": llm_profile,
+            "chain": cfg["report"]["chain"] if use_llm else ["deterministic"],
+            "batch_size": cfg["batch_size"],
+        }
+        provenance = result.get("provenance") or {}
+        provenance.setdefault("preset", self._ai_preset)
+        provenance.setdefault("lookup_mode", self.enricher().options.lookup_mode)
+        provenance.setdefault("batch_size", cfg["batch_size"])
+        result["provenance"] = provenance
         self._emit_event("report_generated", {
-            "project_id": req.project_id, "llm_used": result["report"].get("llm_used"),
-            "language": req.language,
+            "project_id": req.project_id, "llm_used": result.get("llm_used"),
+            "language": req.language, "preset": self._ai_preset,
         })
         return result
 

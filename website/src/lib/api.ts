@@ -1,5 +1,7 @@
 import type {
+  AIControlCenterResponse,
   AIOverviewResponse,
+  AIPresetId,
   AIStackStatus,
   FindingEnrichmentResponse,
   GeneratedReportResponse,
@@ -235,6 +237,12 @@ export const api = {
       { method: 'POST', body: JSON.stringify(payload) },
     ),
   aiStack: () => request<AIStackStatus>('/api/v1/ai/stack'),
+  aiControlCenter: () => request<AIControlCenterResponse>('/api/v1/ai/control-center'),
+  applyAIPreset: (preset: AIPresetId) =>
+    request<AIControlCenterResponse>('/api/v1/ai/preset', {
+      method: 'POST',
+      body: JSON.stringify({ preset }),
+    }),
   knowledgeStatus: () => request<Record<string, unknown>>('/api/v1/ai/knowledge/status'),
   knowledgeUpdate: (payload: { sources: string[]; limit_per_source: number; offline: boolean; dry_run: boolean }) =>
     request<Record<string, unknown>>('/api/v1/ai/knowledge/update', {
@@ -250,8 +258,9 @@ export const api = {
     project_id: string;
     language: 'en' | 'ar';
     audience: 'technical' | 'executive';
-    use_llm: boolean;
+    use_llm?: boolean | null;
     llm_profile?: string | null;
+    preset?: AIPresetId | null;
   }) =>
     request<GeneratedReportResponse>('/api/v1/reports/generate', {
       method: 'POST',

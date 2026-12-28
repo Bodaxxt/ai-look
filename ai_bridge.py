@@ -101,6 +101,7 @@ def generate_validated_report(
     use_llm: bool = False,
     llm_profile: Optional[str] = None,
     enricher: Any = None,
+    batch_size: Optional[int] = None,
 ) -> Dict[str, Any]:
     """ML→RAG→lookup→validated report; LLM only when explicitly requested."""
     from enrichment import default_enricher
@@ -117,7 +118,7 @@ def generate_validated_report(
         # adapter endpoint is configured and actually serving.
         from llm_serving import build_explainer_chain
 
-        llm_chain = build_explainer_chain()
+        llm_chain = build_explainer_chain(batch_size=batch_size)
         profile_name = "chain:qlora-qwen25-1.5b>groq-qwen>deterministic"
     elif use_llm:
         profile = resolve_profile(llm_profile)
@@ -158,6 +159,9 @@ def generate_validated_report(
         result["latency_ms"] = envelope.get("latency_ms")
         result["provenance"] = envelope.get("provenance")
         result["injection_flags"] = envelope.get("injection_flags") or []
+        result["citation_filter"] = envelope.get("citation_filter") or {"dropped": []}
+    result.setdefault("citation_filter", {"dropped": []})
+    result["batch_size"] = batch_size
     result["llm_profile"] = profile_name
     result["llm_requested"] = bool(use_llm)
     return result

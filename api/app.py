@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .schemas import (
     AddMissionTaskRequest,
+    ApplyPresetRequest,
     CodeScanRequest,
     GenerateReportRequest,
     KnowledgeUpdateRequest,
@@ -244,6 +245,17 @@ def create_app(
     async def toggle_provider(model_id: str, req: ToggleProviderRequest):
         try:
             return await service.toggle_provider(model_id, req.enabled, req.set_default)
+        except ServiceError as err:
+            _raise_http(err)
+
+    @app.get("/api/v1/ai/control-center")
+    async def ai_control_center():
+        return service.ai_control_center()
+
+    @app.post("/api/v1/ai/preset")
+    async def apply_ai_preset(req: ApplyPresetRequest):
+        try:
+            return service.apply_ai_preset(req.preset)
         except ServiceError as err:
             _raise_http(err)
 

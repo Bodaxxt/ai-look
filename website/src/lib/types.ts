@@ -163,6 +163,7 @@ export interface FindingItem {
 export interface RagCitation {
   citation_id: string;
   doc_id?: string;
+  cwe_ids?: string[];
   title?: string;
   text?: string;
   score?: number;
@@ -208,8 +209,14 @@ export interface FindingEnrichment {
     enabled?: boolean;
     source?: string;
     abstain?: boolean;
+    latency_ms?: number | null;
+    authority_order?: string[] | null;
+    queries?: Array<{ origin?: string; weight?: number }>;
     citations?: RagCitation[];
   };
+  latency_ms?: number;
+  source_path?: string;
+  citation_filter?: { dropped: CitationFilterDrop[] };
   lookup?: { mode?: string; results?: Record<string, LookupResult> };
   priority?: { score?: number; reasons?: string[]; ml_adjustment?: number };
   injection_flags?: string[];
@@ -245,7 +252,7 @@ export interface AIStackStatus {
   };
   knowledge: {
     stored_documents?: number;
-    last_run?: string | null;
+    last_run?: string | { started_at?: string; finished_at?: string } | null;
     manifest_exists?: boolean;
     index?: { exists?: boolean; documents?: number; chunks?: number };
     error?: string;
@@ -292,8 +299,82 @@ export interface GeneratedReportResponse {
   llm_used: boolean;
   llm_profile?: string | null;
   validation_error?: string | null;
+  fallback_reason?: string | null;
+  latency_ms?: number | null;
+  batch_size?: number | null;
+  preset?: AIPresetId;
+  preset_applied?: AIPresetId | null;
+  preset_config?: {
+    lookup_mode: string;
+    use_llm: boolean;
+    llm_profile: string | null;
+    chain: string[];
+    batch_size: number;
+  };
+  provenance?: ReportProvenance | null;
+  citation_filter?: { dropped: CitationFilterDrop[] };
   injection_flags?: string[];
   pipeline?: Record<string, unknown>;
+}
+
+export type AIPresetId = 'fastest' | 'balanced' | 'highest_accuracy';
+
+export interface CitationFilterDrop {
+  citation_id?: string;
+  finding_id?: string;
+  reason?: string;
+  [key: string]: unknown;
+}
+
+export interface ReportProvenance {
+  llm_used?: boolean;
+  generator?: string;
+  provider?: string;
+  fallback_reason?: string | null;
+  latency_ms?: number;
+  attempts?: Array<{ provider: string; outcome: string; reason?: string | null; latency_ms?: number }>;
+  preset?: string;
+  lookup_mode?: string;
+  batch_size?: number;
+}
+
+export interface AIPresetConfig {
+  preset: AIPresetId;
+  name: string;
+  lookup_mode: 'cache' | 'network';
+  report: { use_llm: boolean; llm_profile: string | null; chain: string[] };
+  batch_size: number;
+  summary: string;
+  warnings: string[];
+}
+
+export type AIComponentState = 'default' | 'optional' | 'experimental' | 'disabled' | 'unavailable';
+
+export interface AIComponent {
+  id: string;
+  name: string;
+  state: AIComponentState;
+  enabled: boolean;
+  health: string;
+  readiness: string;
+  detail: string;
+  enable_steps: string[];
+  evidence?: string | null;
+}
+
+export interface AIControlCenterResponse {
+  active_preset: AIPresetId;
+  presets: AIPresetConfig[];
+  config: {
+    lookup_mode: string;
+    report: { use_llm: boolean; llm_profile: string | null; chain: string[] };
+    batch_size: number;
+    batch_note: string;
+    multi_agent_enabled: boolean;
+    critic_enabled_by_preset: boolean;
+  };
+  components: AIComponent[];
+  serving?: Record<string, unknown> | null;
 }
 
 export interface UnifiedBenchmarkResult {

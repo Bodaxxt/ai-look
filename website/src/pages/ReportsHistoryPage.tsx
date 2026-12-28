@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Download, FileSpreadsheet, History } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
-import type { GeneratedReportResponse, MissionEventItem } from '../lib/types';
+import type { AIPresetId, GeneratedReportResponse, MissionEventItem } from '../lib/types';
 import {
   EmptyState,
   ErrorBanner,
@@ -22,7 +22,7 @@ export function ReportsHistoryPage({ refreshTick }: { refreshTick: number }) {
   const [error, setError] = useState<string | null>(null);
   const [language, setLanguage] = useState<'en' | 'ar'>('en');
   const [audience, setAudience] = useState<'technical' | 'executive'>('technical');
-  const [useLlm, setUseLlm] = useState(false);
+  const [preset, setPreset] = useState<'' | AIPresetId>('');
   const [generated, setGenerated] = useState<GeneratedReportResponse | null>(null);
   const [generating, setGenerating] = useState<string | null>(null);
 
@@ -155,9 +155,18 @@ export function ReportsHistoryPage({ refreshTick }: { refreshTick: number }) {
             <option value="executive">Executive</option>
           </select>
           <label className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
-            <input type="checkbox" checked={useLlm} onChange={(e) => setUseLlm(e.target.checked)} />
-            Use LLM (Groq Qwen, opt-in; deterministic fallback)
+            AI preset
+            <select value={preset} onChange={(e) => setPreset(e.target.value as '' | AIPresetId)}
+              className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[var(--text-primary)]">
+              <option value="">Active preset (backend default)</option>
+              <option value="fastest">Fastest — deterministic, cache lookup</option>
+              <option value="balanced">Balanced — QLoRA → Groq → deterministic, cache</option>
+              <option value="highest_accuracy">Highest accuracy — chain + network lookup</option>
+            </select>
           </label>
+          <span className="text-[var(--text-muted)]">
+            A chosen preset is applied on the backend and overrides LLM settings for this report.
+          </span>
           {uniqueProjects.map((pid) => (
             <button key={pid} type="button" disabled={generating === pid}
               onClick={async () => {
@@ -165,8 +174,9 @@ export function ReportsHistoryPage({ refreshTick }: { refreshTick: number }) {
                 setError(null);
                 try {
                   setGenerated(await api.generateReport({
-                    project_id: pid, language, audience, use_llm: useLlm,
-                    llm_profile: useLlm ? 'groq-qwen' : null,
+                    project_id: pid, language, audience,
+                    use_llm: null, llm_profile: null,
+                    preset: preset || null,
                   }));
                 } catch (e) {
                   setError(e instanceof ApiError ? e.message : 'Report generation failed.');
@@ -188,6 +198,50 @@ export function ReportsHistoryPage({ refreshTick }: { refreshTick: number }) {
               <StatusPill label={generated.llm_used ? `LLM ${generated.llm_profile || ''}` : 'DETERMINISTIC'} tone="violet" />
               {generated.report.abstained ? <StatusPill label="ABSTAINED" tone="amber" /> : null}
               {generated.report.requires_human_review ? <StatusPill label="HUMAN REVIEW" tone="amber" /> : null}
+            </div>
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 p-3" dir="ltr">
+              <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                Provenance
+              </div>
+              <div className="font-mono-num grid grid-cols-1 gap-1 text-[10.5px] text-[var(--text-secondary)] sm:grid-cols-2">
+                <div>preset: {generated.preset || '—'}{generated.preset_applied ? ` (applied: ${generated.preset_applied})` : ' (active default)'}</div>
+                <div>provider: {generated.provenance?.provider || (generated.llm_used ? generated.llm_profile || 'llm' : 'deterministic')}</div>
+                <div>generator: {generated.generator || generated.provenance?.generator || '—'}</div>
+                <div>latency: {generated.latency_ms ?? generated.provenance?.latency_ms ?? '—'} ms</div>
+                <div>lookup: {generated.preset_config?.lookup_mode || generated.provenance?.lookup_mode || '—'}</div>
+                <div>batch_size: {generated.preset_config?.batch_size ?? generated.batch_size ?? generated.provenance?.batch_size ?? '—'} (serving hint)</div>
+                <div>chain: {generated.preset_config?.chain.join(' -> ') || '—'}</div>
+                <div>fallback: {generated.fallback_reason || generated.provenance?.fallback_reason || 'none'}</div>
+              </div>
+              {generated.provenance?.attempts?.length ? (
+                <div className="font-mono-num mt-2 space-y-0.5 text-[10.5px] text-[var(--text-muted)]">
+                  {generated.provenance.attempts.map((a, i) => (
+                    <div key={`${a.provider}-${i}`}>
+                      attempt {a.provider}: {a.outcome}
+                      {a.reason ? ` (${a.reason})` : ''}
+                      {a.latency_ms != null ? ` · ${a.latency_ms} ms` : ''}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+              <div className="mt-2 text-[10.5px] text-[var(--text-secondary)]">
+                Citation CWE filter dropped {generated.citation_filter?.dropped.length ?? 0} citation(s)
+                {generated.citation_filter?.dropped.length
+                  ? `: ${generated.citation_filter.dropped
+                      .slice(0, 12)
+                      .map((d) => `${d.citation_id || '?'} (${d.reason || 'dropped'})`)
+                      .join(', ')}${
+                      generated.citation_filter.dropped.length > 12
+                        ? `, +${generated.citation_filter.dropped.length - 12} more in the API response`
+                        : ''
+                    }`
+                  : ' — every kept citation matched its finding CWE.'}
+              </div>
+              {generated.validation_error ? (
+                <div className="mt-1 text-[10.5px] text-[var(--accent-amber)]">
+                  validation_error: {generated.validation_error}
+                </div>
+              ) : null}
             </div>
             <h3 className="font-display text-sm font-semibold text-[var(--text-primary)]">{generated.report.title}</h3>
             <p className="text-[var(--text-secondary)]">{generated.report.executive_summary}</p>

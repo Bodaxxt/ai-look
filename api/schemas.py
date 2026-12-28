@@ -138,8 +138,15 @@ class GenerateReportRequest(_StrictModel):
     project_id: str = Field(min_length=1, max_length=80)
     language: Literal["en", "ar"] = "en"
     audience: Literal["technical", "executive"] = "technical"
-    use_llm: bool = False
+    # None = unspecified: the active AI preset's report defaults decide.
+    # An explicit preset overrides use_llm/llm_profile for this report.
+    use_llm: Optional[bool] = None
     llm_profile: Optional[str] = Field(default=None, max_length=60)
+    preset: Optional[Literal["fastest", "balanced", "highest_accuracy"]] = None
+
+
+class ApplyPresetRequest(_StrictModel):
+    preset: Literal["fastest", "balanced", "highest_accuracy"]
 
 
 class KnowledgeUpdateRequest(_StrictModel):

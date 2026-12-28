@@ -59,6 +59,48 @@ export function EnrichmentPanel({ finding }: { finding: FindingItem }) {
 
   return (
     <div className="space-y-3">
+      <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 p-3">
+        <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+          Enrichment provenance
+        </div>
+        <div className="font-mono-num grid grid-cols-1 gap-1 text-[10.5px] text-[var(--text-secondary)] sm:grid-cols-2">
+          <div>version: {enrichment.version || '—'}</div>
+          <div>enriched_at: {enrichment.enriched_at || '—'}</div>
+          <div>source_path: {enrichment.source_path || '—'}</div>
+          <div>latency: {enrichment.latency_ms != null ? `${enrichment.latency_ms} ms` : '—'}</div>
+          <div>rag latency: {enrichment.rag?.latency_ms != null ? `${enrichment.rag.latency_ms} ms` : '—'}</div>
+          <div>lookup mode: {enrichment.lookup?.mode || '—'}</div>
+          <div>
+            authoritative fields unchanged:{' '}
+            {enrichment.authoritative_fields_unchanged == null
+              ? '—'
+              : enrichment.authoritative_fields_unchanged
+                ? 'yes'
+                : 'NO'}
+          </div>
+          <div>evidence untrusted: {enrichment.evidence_untrusted ? 'yes' : '—'}</div>
+        </div>
+        {enrichment.rag?.authority_order?.length ? (
+          <div className="font-mono-num mt-1.5 text-[10.5px] text-[var(--text-muted)]">
+            authority order: {enrichment.rag.authority_order.join(' > ')}
+          </div>
+        ) : null}
+        {enrichment.citation_filter ? (
+          <div className="mt-1.5 text-[10.5px] text-[var(--text-secondary)]">
+            Citation CWE filter dropped {enrichment.citation_filter.dropped.length} citation(s)
+            {enrichment.citation_filter.dropped.length
+              ? `: ${enrichment.citation_filter.dropped
+                  .slice(0, 12)
+                  .map((d) => `${d.citation_id || '?'} (${d.reason || 'dropped'})`)
+                  .join(', ')}${
+                  enrichment.citation_filter.dropped.length > 12
+                    ? `, +${enrichment.citation_filter.dropped.length - 12} more`
+                    : ''
+                }`
+              : '.'}
+          </div>
+        ) : null}
+      </div>
       <div className="rounded-lg border border-[rgba(167,139,250,0.3)] bg-[var(--accent-violet-soft)] p-3">
         <div className="mb-2 flex flex-wrap items-center gap-2">
           <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--accent-violet)]">
@@ -129,6 +171,19 @@ export function EnrichmentPanel({ finding }: { finding: FindingItem }) {
                     · injection flags: {c.injection_flags.join(', ')}
                   </span>
                 ) : null}
+                <div className="font-mono-num mt-0.5 text-[10px] text-[var(--text-muted)]">
+                  chunk CWE: {c.cwe_ids?.length ? c.cwe_ids.join(', ') : 'none (dropped by CWE filter in reports)'}
+                  {finding.cwe_id
+                    ? ` · finding CWE: ${finding.cwe_id} · ${
+                        c.cwe_ids?.includes(finding.cwe_id) ? 'match' : 'no match'
+                      }`
+                    : ''}
+                  {c.score != null ? ` · score ${c.score}` : ''}
+                  {c.license ? ` · license ${c.license}` : ''}
+                  {c.matched_queries?.length
+                    ? ` · matched: ${c.matched_queries.map((m) => `${m.origin}#${m.rank}`).join(', ')}`
+                    : ''}
+                </div>
                 {c.text ? (
                   <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
                     {c.text.slice(0, 360)}
@@ -165,6 +220,16 @@ export function EnrichmentPanel({ finding }: { finding: FindingItem }) {
                     unavailable{res.reason ? ` — ${res.reason}` : ''}
                   </span>
                 )}
+                {res.provenance ? (
+                  <span className="font-mono-num text-[10px] text-[var(--text-muted)]">
+                    {res.provenance.authoritative != null
+                      ? ` · authoritative=${String(res.provenance.authoritative)}`
+                      : ''}
+                    {res.provenance.fetched_at ? ` · fetched ${res.provenance.fetched_at}` : ''}
+                    {res.provenance.license ? ` · ${res.provenance.license}` : ''}
+                    {res.provenance.source_url ? ` · ${res.provenance.source_url}` : ''}
+                  </span>
+                ) : null}
               </li>
             ))}
           </ul>
