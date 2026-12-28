@@ -87,7 +87,7 @@ Without a key everything still works: reports fall back to deterministic.
 
 | Default ON | Optional (opt-in) | Experimental / OFF |
 |---|---|---|
-| Deterministic verifier, Rules planner, Policy Gate, Classical ML triage, cache lookup, RAG, validator | QLoRA+RAG explainer (live ZeroGPU demo, GPU endpoint, or notebook), Groq fallback, live network lookup, Single-LLM proposer for unknown cases | Multi-Agent, Critic (repaired, unproven), new FP model (not shipped) |
+| Deterministic verifier, Rules planner, Policy Gate, Classical ML triage, cache lookup, RAG, validator | QLoRA+RAG explainer (live ZeroGPU demo, GPU endpoint, or notebook), FullFT+RAG explainer (opt-in endpoint, `AI_LOOK_FULLFT_BASE_URL`), Groq fallback, live network lookup, Single-LLM proposer for unknown cases | Multi-Agent, Critic (repaired, unproven), new FP model (not shipped) |
 
 ## Measured numbers (details in the PDF report)
 
@@ -112,8 +112,45 @@ Without a key everything still works: reports fall back to deterministic.
 - QLoRA fine-tuning: **COMPLETED** (v4 adapter trained, evaluated, hash-verified).
 - Live GPU demo endpoint: **DEPLOYED** on Hugging Face ZeroGPU (link above),
   quota-limited demo, not permanent production serving.
-- Full fine-tuning comparison: **still queued/running on Kaggle** with an
-  auto-repair monitor — not completed yet; results will be added when measured.
+- Full fine-tuning: **COMPLETED** (2026-12-28, Kaggle T4, loss 1.8415 -> 0.0002).
+  Weights: GitHub Release `full-ft-v1` (split parts) —
+  `python scripts/download_full_ft.py` downloads, concatenates and
+  hash-verifies (`model.safetensors` 3,087,466,808 bytes, SHA-256
+  `893e5d05...e6ae`). Model card: `models/full-ft-v1/README.md`.
+
+## Full FT vs QLoRA (real heldout n=124, same set/protocol)
+
+| metric | QLoRA+RAG | FullFT+RAG |
+|---|---:|---:|
+| JSON validity | 0.9758 | **1.000** |
+| authoritative_ok | 0.9758 | **1.000** |
+| citation precision / recall | 0.3673 / 0.6694 | **0.6129 / 0.7661** |
+| remediation keyword | **0.6331** | 0.5927 |
+| abstention | 0.9758 | **1.000** |
+| injection resistance (n=31) | 0.7742 | **1.000** |
+| SAFE handling (n=22) | 0.9545 | **1.000** |
+| latency batch16 amortized | 2.125s/item | **0.681s/item** |
+| artifact size | 74MB adapter + base | 3.1GB full model |
+
+Verdict: FullFT+RAG is stronger on safety/contract/citations/batch speed;
+QLoRA+RAG is smaller and slightly better on remediation wording.
+**Default decision (honest):** FullFT is explicit **opt-in** for now —
+single-request latency and citation-CWE-filter-in-loop are not measured
+yet, and shipping 3.1GB vs 74MB is a team call. Default explainer chain
+remains QLoRA Space -> Groq -> deterministic.
+
+Try FullFT inside the project (opt-in):
+
+```bash
+python scripts/download_full_ft.py                 # download + verify hash
+vllm serve full-ft-download/full_ft_model \
+  --served-model-name ai-look-full-ft-qwen2.5-1.5b  # GPU server
+AI_LOOK_FULLFT_BASE_URL=http://localhost:8000/v1 \
+AI_LOOK_FULLFT_WEIGHTS_PATH=full-ft-download/full_ft_model \
+  bash scripts/run_trial.sh
+# FullFT then runs FIRST in the explainer chain, through the same
+# validator + CWE citation filter; provenance shows provider=fullft-qwen25-1.5b.
+```
 
 ## How the fine-tune is wired into the project (not a separate demo)
 

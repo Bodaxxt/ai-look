@@ -21,6 +21,7 @@ AI Look combines deterministic security checks with structured evidence, finding
 - **Live GPU demo (Hugging Face ZeroGPU, no setup):** https://abdallah-8-ai-look-qlora-explainer.hf.space/ — Space: https://huggingface.co/spaces/abdallah-8/ai-look-qlora-explainer (public Gradio, Running on ZERO; visitor GPU quota ~5 min/day free; demo endpoint, not permanent production serving)
 - **Fine-tuned QLoRA explainer in one click (Colab, free T4):** https://colab.research.google.com/github/Bodaxxt/ai-look/blob/main/notebooks/try_ai_look_qlora.ipynb
 - **Adapter download (GitHub Release):** https://github.com/Bodaxxt/ai-look/releases/tag/qlora-v4 — or use `models/qlora-adapter-v4/` in this repo.
+- **Full Fine-Tuning explainer (COMPLETED, opt-in):** https://github.com/Bodaxxt/ai-look/releases/tag/full-ft-v1 — `python scripts/download_full_ft.py` downloads + hash-verifies the 3.1GB weights; serve via vLLM and set `AI_LOOK_FULLFT_BASE_URL`. On 124 real findings FullFT+RAG beat QLoRA+RAG on authoritative_ok (1.000 vs 0.976), injection (1.000 vs 0.774) and citations (P/R 0.613/0.766 vs 0.367/0.669); QLoRA keeps higher remediation (0.633 vs 0.593) and a 74MB adapter. Default chain stays QLoRA Space until FullFT single-request latency + CWE filter are measured.
 - **Full trial guide (English + Arabic):** [docs/TEAM_LEADER_TRIAL.md](docs/TEAM_LEADER_TRIAL.md)
 - **AI system report (PDF):** [docs/ai-system-report/AI-Look-AI-System-Report.pdf](docs/ai-system-report/AI-Look-AI-System-Report.pdf)
 

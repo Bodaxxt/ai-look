@@ -43,6 +43,7 @@ from llm_providers import LLMProviderProfile, get_profile, resolve_profile
 from llm_report import OpenAICompatibleLLM, generate_report
 
 QLORA_PROFILE = "qlora-qwen25-1.5b"
+FULLFT_PROFILE = "fullft-qwen25-1.5b"
 SPACE_PROFILE = "qlora-space"
 GROQ_PROFILE = "groq-qwen"
 DEFAULT_CHAIN: Tuple[str, ...] = (QLORA_PROFILE, SPACE_PROFILE, GROQ_PROFILE)
@@ -221,6 +222,129 @@ def adapter_readiness(
     result["adapter_present"] = True
     result["reason"] = "ready"
     return result
+
+
+FULLFT_REQUIRED_FILES = ("config.json", "model.safetensors")
+FULLFT_MODEL_SHA256 = "893e5d050d2a97704c1e96afca603973ffbb0776fd7cc771c03f0a1a5cbfe6ae"
+FULLFT_RELEASE_URL = "https://github.com/Bodaxxt/ai-look/releases/tag/full-ft-v1"
+
+
+@dataclass(frozen=True)
+class FullFTServingConfig:
+    """Opt-in Full Fine-Tuning explainer (full 3.1GB model, not adapter).
+
+    Real heldout n=124: FullFT+RAG beat QLoRA+RAG on authoritative_ok
+    (1.000 vs 0.9758), injection (1.000 vs 0.7742), citation P/R
+    (0.6129/0.7661 vs 0.3673/0.6694) and batch16 amortized latency
+    (0.681s vs 2.125s/item); QLoRA+RAG kept higher remediation keyword
+    score (0.6331 vs 0.5927) and a 74MB adapter vs 3.1GB full model.
+    Single-request latency and CWE-filter-in-loop are NOT measured yet,
+    so FullFT is explicit opt-in only: set AI_LOOK_FULLFT_BASE_URL to an
+    OpenAI-compatible server (e.g. vLLM) serving the downloaded weights.
+    Configuring it places it first in the explainer chain; without it the
+    default QLoRA -> Space -> Groq -> deterministic chain is unchanged.
+    """
+
+    base_url: Optional[str] = None
+    model: str = "ai-look-full-ft-qwen2.5-1.5b"
+    weights_path: Optional[str] = None
+    timeout_seconds: float = 60.0
+    api_key_env: str = "AI_LOOK_FULLFT_API_KEY"
+    enabled: bool = False
+
+    @classmethod
+    def from_env(cls, environ: Optional[Mapping[str, str]] = None) -> "FullFTServingConfig":
+        env = os.environ if environ is None else environ
+        base_url = (env.get("AI_LOOK_FULLFT_BASE_URL") or "").strip() or None
+        try:
+            timeout = float((env.get("AI_LOOK_FULLFT_TIMEOUT_SECONDS") or "60").strip())
+        except ValueError:
+            timeout = 60.0
+        return cls(
+            base_url=base_url.rstrip("/") if base_url else None,
+            model=(env.get("AI_LOOK_FULLFT_MODEL") or "").strip()
+            or "ai-look-full-ft-qwen2.5-1.5b",
+            weights_path=(env.get("AI_LOOK_FULLFT_WEIGHTS_PATH") or "").strip() or None,
+            timeout_seconds=min(max(timeout, 1.0), 600.0),
+            api_key_env=(env.get("AI_LOOK_FULLFT_API_KEY_ENV") or "").strip()
+            or "AI_LOOK_FULLFT_API_KEY",
+            enabled=bool(base_url),
+        )
+
+    def api_key(self, environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
+        env = os.environ if environ is None else environ
+        return (env.get(self.api_key_env) or "").strip() or None
+
+    def weights_present(self) -> Optional[bool]:
+        if not self.weights_path:
+            return None
+        root = Path(self.weights_path)
+        return root.is_dir() and all(
+            (root / n).is_file() and (root / n).stat().st_size > 0
+            for n in FULLFT_REQUIRED_FILES)
+
+    def public_dict(self) -> Dict[str, Any]:
+        return {"enabled": self.enabled, "base_url": self.base_url,
+                "model": self.model, "weights_path": self.weights_path,
+                "weights_present": self.weights_present(),
+                "timeout_seconds": self.timeout_seconds,
+                "api_key_env": self.api_key_env,
+                "api_key_present": bool(self.api_key()),
+                "model_sha256": FULLFT_MODEL_SHA256,
+                "release_url": FULLFT_RELEASE_URL,
+                "default_decision": "opt-in only until single-request latency + CWE filter measured"}
+
+
+def fullft_readiness(config=None, *, environ=None, probe=True,
+                     probe_timeout_seconds=5.0, transport=None):
+    cfg = config or FullFTServingConfig.from_env(environ)
+    weights = cfg.weights_present()
+    result = {"provider": FULLFT_PROFILE, "healthy": True, "ready": False,
+              "weights_present": weights, "endpoint_reachable": False,
+              "model_served": False, "status_code": None, "reason": None,
+              "config": {**cfg.public_dict(),
+                         "api_key_present": bool(cfg.api_key(environ))}}
+    if not cfg.enabled or not cfg.base_url:
+        result["reason"] = "not_configured_opt_in"
+        return result
+    if weights is False:
+        result["reason"] = "weights_missing"
+        return result
+    if not probe:
+        result["reason"] = "not_probed"
+        return result
+    headers = {"Accept": "application/json"}
+    key = cfg.api_key(environ)
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    try:
+        with httpx.Client(timeout=min(probe_timeout_seconds, cfg.timeout_seconds),
+                          trust_env=False, headers=headers,
+                          transport=transport) as client:
+            response = client.get(f"{cfg.base_url}/models")
+        result["status_code"] = response.status_code
+        result["endpoint_reachable"] = response.status_code < 500
+        if response.status_code >= 400:
+            result["reason"] = f"http_{response.status_code}"
+            return result
+        try:
+            payload = response.json()
+        except ValueError:
+            result["reason"] = "models_response_not_json"
+            return result
+        served = {str(r.get("id")) for r in (payload.get("data") or [])
+                  if isinstance(r, dict) and r.get("id")}
+        result["model_served"] = cfg.model in served
+        if not result["model_served"]:
+            result["reason"] = "model_not_served"
+            return result
+    except Exception as exc:
+        result["reason"] = f"endpoint_unreachable:{type(exc).__name__}"
+        return result
+    result["ready"] = True
+    result["reason"] = "ready"
+    return result
+
 
 
 @dataclass(frozen=True)
@@ -675,6 +799,26 @@ def build_explainer_chain(
             skip_reason=f"space_absent:{space_ready['reason']}",
             breaker=breakers.get(SPACE_PROFILE) or CircuitBreaker()))
 
+    fullft_cfg = FullFTServingConfig.from_env(env)
+    if fullft_cfg.enabled:
+        ft_ready = fullft_readiness(fullft_cfg, environ=env, probe=probe_adapter)
+        if ft_ready["ready"] or (not probe_adapter
+                                 and fullft_cfg.weights_present() is not False):
+            slots.insert(0, ProviderSlot(
+                FULLFT_PROFILE,
+                OpenAICompatibleLLM(
+                    enabled=True, base_url=fullft_cfg.base_url,
+                    model=fullft_cfg.model, timeout=fullft_cfg.timeout_seconds,
+                    trust_env=trust_env, proxy=proxy,
+                    api_key=fullft_cfg.api_key(env), provider=FULLFT_PROFILE,
+                    transport=transports.get(FULLFT_PROFILE)),
+                breaker=breakers.get(FULLFT_PROFILE) or CircuitBreaker()))
+        else:
+            slots.insert(0, ProviderSlot(
+                FULLFT_PROFILE, None,
+                skip_reason=f"fullft_absent:{ft_ready['reason']}",
+                breaker=breakers.get(FULLFT_PROFILE) or CircuitBreaker()))
+
     groq = resolve_profile(GROQ_PROFILE, env)
     slots.append(_slot_from_profile(
         groq, environ=env, trust_env=trust_env, proxy=proxy,
@@ -697,9 +841,12 @@ def serving_status(
         cfg = _dc_replace(cfg, batch_size=min(max(int(batch_size), 1), 64))
     readiness = adapter_readiness(cfg, environ=env, probe=probe)
     space = space_readiness(SpaceServingConfig.from_env(env), probe=probe)
+    fullft = fullft_readiness(FullFTServingConfig.from_env(env), environ=env, probe=probe)
     groq = resolve_profile(GROQ_PROFILE, env)
     return {
-        "chain": [QLORA_PROFILE, SPACE_PROFILE, GROQ_PROFILE, "deterministic"],
+        "chain": ([FULLFT_PROFILE] if fullft["config"]["enabled"] else [])
+        + [QLORA_PROFILE, SPACE_PROFILE, GROQ_PROFILE, "deterministic"],
+        "fullft": fullft,
         "qlora": readiness,
         "qlora_space": space,
         "groq": {
