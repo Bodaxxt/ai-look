@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Sequence
 
-from llm_providers import get_profile, list_profiles
+from llm_providers import get_profile, list_profiles, resolve_profile
 
 # Profiles that are real remote/local endpoints worth routing to.
 ROUTABLE_PROFILES = ("groq-qwen", "groq-gpt-oss", "openrouter-free",
@@ -79,13 +79,16 @@ async def register_llm_profiles(
 
 
 def llm_status() -> Dict[str, Any]:
-    """Public, secret-safe status of every LLM profile."""
+    """Public, secret-safe status of every LLM profile + serving chain."""
+    from llm_serving import serving_status
+
     return {
-        "profiles": [p.public_dict() for p in list_profiles()],
+        "profiles": [resolve_profile(p.name).public_dict() for p in list_profiles()],
         "default_profile": "groq-qwen",
         "llm_opt_in": True,
         "deterministic_fallback": True,
         "validator": "structured_report+citation_allowlist",
+        "serving": serving_status(),
     }
 
 
@@ -106,9 +109,18 @@ def generate_validated_report(
 
     enricher = enricher or default_enricher()
     llm = OpenAICompatibleLLM(enabled=False)
+    llm_chain = None
     profile_name = None
-    if use_llm:
-        profile = get_profile(llm_profile or "groq-qwen")
+    if use_llm and not llm_profile:
+        # Default: ordered QLoRA -> Groq -> deterministic serving chain.
+        # The QLoRA link is skipped with an explicit reason until an
+        # adapter endpoint is configured and actually serving.
+        from llm_serving import build_explainer_chain
+
+        llm_chain = build_explainer_chain()
+        profile_name = "chain:qlora-qwen25-1.5b>groq-qwen>deterministic"
+    elif use_llm:
+        profile = resolve_profile(llm_profile)
         profile_name = profile.name
         llm = OpenAICompatibleLLM(
             enabled=bool(profile.enabled and (profile.api_key() or not profile.requires_api_key)),
@@ -125,6 +137,7 @@ def generate_validated_report(
         rag_index=enricher.rag,
         knowledge=enricher.knowledge,
         llm=llm,
+        llm_chain=llm_chain,
         ml_triage=enricher.ml,
         use_ml=enricher.ml is not None,
         use_rag=enricher.rag is not None,
@@ -141,6 +154,9 @@ def generate_validated_report(
         result["generator"] = envelope.get("generator")
         result["llm_used"] = bool(envelope.get("llm_used"))
         result["validation_error"] = envelope.get("validation_error")
+        result["fallback_reason"] = envelope.get("fallback_reason")
+        result["latency_ms"] = envelope.get("latency_ms")
+        result["provenance"] = envelope.get("provenance")
         result["injection_flags"] = envelope.get("injection_flags") or []
     result["llm_profile"] = profile_name
     result["llm_requested"] = bool(use_llm)

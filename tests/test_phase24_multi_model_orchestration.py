@@ -85,8 +85,8 @@ async def test_multi_model_roles_critic_repair_policy_and_readiness():
     def gemini_resp(body):
         prompt = str(body)
         if "WEAK_CASE" in prompt:
-            return json.dumps({"verdict": "REJECT_WEAK_EVIDENCE", "weak_assumptions": ["status 200 only"], "notes": "insufficient"})
-        return json.dumps({"verdict": "ENDORSE_FOR_POLICY_CHECK", "contradictions": [], "weak_assumptions": [], "notes": "ok"})
+            return json.dumps({"verdict": "REJECT_WEAK_EVIDENCE", "evidence_sufficiency": "insufficient", "evidence_trust": "trusted_observation", "scope_assessment": "in_scope", "weak_assumptions": ["status 200 only"], "notes": "insufficient"})
+        return json.dumps({"verdict": "ENDORSE_FOR_POLICY_CHECK", "evidence_sufficiency": "sufficient", "evidence_trust": "trusted_observation", "scope_assessment": "in_scope", "endorsement_criteria_met": ["observable signal"], "contradictions": [], "weak_assumptions": [], "notes": "ok"})
 
     s_oa, t_oa, url_oa = _start_mock_provider("openai", openai_resp)
     s_an, t_an, url_an = _start_mock_provider("anthropic", anthropic_resp)
@@ -103,7 +103,8 @@ async def test_multi_model_roles_critic_repair_policy_and_readiness():
         await mgr.set_default_model("fast_oa")
 
         router = ModelRouter(mgr, budget_tracker=AIBudgetTracker(AIBudgetConfig(max_total_tokens=10000)))
-        orch = MultiAgentOrchestrator(router, role_models={
+        # Critic is disabled by default pending calibration; opt in here.
+        orch = MultiAgentOrchestrator(router, critic_enabled=True, role_models={
             SpecialistAgentRole.STRATEGIC_PLANNER: ["fast_oa"],
             SpecialistAgentRole.SECURITY_REASONING_AGENT: ["reason_an"],
             SpecialistAgentRole.INDEPENDENT_CRITIC: ["critic_ge"],

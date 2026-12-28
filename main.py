@@ -345,12 +345,12 @@ def _knowledge_updater(settings, *, index_path=None, update_dir=None):
 def _llm_adapter(settings, profile_name=None):
     """Resolve config/env/CLI into one replaceable provider adapter."""
     import os
-    from llm_providers import get_profile
+    from llm_providers import resolve_profile
     from llm_report import OpenAICompatibleLLM
 
     selected = profile_name or os.environ.get("AI_LOOK_LLM_PROFILE") or settings.ai.provider
     if selected and selected != "custom":
-        profile = get_profile(selected)
+        profile = resolve_profile(selected)
         return OpenAICompatibleLLM(
             enabled=profile.enabled,
             base_url=profile.base_url,
@@ -371,6 +371,26 @@ def _llm_adapter(settings, profile_name=None):
         proxy=settings.ai.proxy,
         api_key=settings.ai.get_api_key(),
         provider="custom",
+    )
+
+
+def _llm_chain(settings):
+    """Default serving chain: QLoRA -> Groq -> deterministic (llm_serving)."""
+    from llm_serving import build_explainer_chain
+
+    return build_explainer_chain(
+        trust_env=settings.ai.trust_env, proxy=settings.ai.proxy
+    )
+
+
+def _use_chain(args) -> bool:
+    """Chain is the default when --use-llm has no explicit profile choice."""
+    import os
+
+    return bool(
+        getattr(args, "use_llm", False)
+        and not getattr(args, "llm_profile", None)
+        and not os.environ.get("AI_LOOK_LLM_PROFILE")
     )
 
 
@@ -652,7 +672,10 @@ async def _run(args: argparse.Namespace) -> int:
         return 0
 
     if args.command == "llm-health":
+        from llm_serving import serving_status
+
         result = _llm_adapter(settings, args.llm_profile).health_check()
+        result["serving"] = serving_status()
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0 if result["reachable"] else 2
 
@@ -679,12 +702,19 @@ async def _run(args: argparse.Namespace) -> int:
             enrichment = _knowledge_service(settings, offline=args.offline).enrich(
                 cve_ids=cve_ids, cwe_ids=cwe_ids
             )
-        llm = _llm_adapter(settings, args.llm_profile) if args.use_llm else OpenAICompatibleLLM(enabled=False)
-        result = generate_report(
-            findings=findings, coverage=coverage, enrichment=enrichment,
-            rag_results=rag_results, language=args.language,
-            audience=args.audience, llm=llm,
-        )
+        if _use_chain(args):
+            result = _llm_chain(settings).generate(
+                findings=findings, coverage=coverage, enrichment=enrichment,
+                rag_results=rag_results, language=args.language,
+                audience=args.audience,
+            )
+        else:
+            llm = _llm_adapter(settings, args.llm_profile) if args.use_llm else OpenAICompatibleLLM(enabled=False)
+            result = generate_report(
+                findings=findings, coverage=coverage, enrichment=enrichment,
+                rag_results=rag_results, language=args.language,
+                audience=args.audience, llm=llm,
+            )
         if args.output:
             _write_json(args.output, result)
         print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -712,7 +742,8 @@ async def _run(args: argparse.Namespace) -> int:
             coverage=coverage,
             rag_index=_load_rag_index(settings, args.index),
             knowledge=_knowledge_service(settings, offline=args.offline),
-            llm=_llm_adapter(settings, args.llm_profile) if args.use_llm else OpenAICompatibleLLM(enabled=False),
+            llm=_llm_adapter(settings, args.llm_profile) if (args.use_llm and not _use_chain(args)) else OpenAICompatibleLLM(enabled=False),
+            llm_chain=_llm_chain(settings) if _use_chain(args) else None,
             ml_triage=triage,
             use_ml=use_ml,
             use_rag=not args.no_rag,
