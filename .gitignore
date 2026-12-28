@@ -70,3 +70,6 @@ experiments/real_eval/data/
 experiments/real_eval/raw/
 experiments/real_eval/project-snapshot/
 experiments/real_eval/heldout_real.jsonl
+
+# QLoRA trial adapter is published intentionally for team evaluation
+!models/qlora-adapter-v4/adapter_model.safetensors

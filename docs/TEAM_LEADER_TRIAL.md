@@ -1,0 +1,96 @@
+# Team Leader Trial — AI Look (try everything in ~15 minutes)
+
+Repo: https://github.com/Bodaxxt/ai-look ·
+Adapter release: https://github.com/Bodaxxt/ai-look/releases/tag/qlora-v4 ·
+Notebook (Colab): https://colab.research.google.com/github/Bodaxxt/ai-look/blob/main/notebooks/try_ai_look_qlora.ipynb ·
+Full report (PDF): docs/ai-system-report/AI-Look-AI-System-Report.pdf
+
+> **بالعربي بسرعة:** ده دليل تجربة كامل. أسرع طريق: افتح الـNotebook على Colab وشغّله (GPU مجاني)
+> عشان تجرب الـFine-Tuning نفسه، وبعدين شغّل المشروع محليًا بالأوامر اللي تحت عشان تشوف
+> الـUI والـML والـRAG والـPresets. الـQLoRA بيشرح بس؛ القرار دايمًا للـDeterministic Verifier.
+
+## Path A — Try the fine-tuned model first (easiest, no local GPU)
+
+**Option 1: Colab notebook (recommended).** Open the Colab link above, set
+Runtime → Change runtime type → T4 GPU, then Run all. It installs pinned deps,
+downloads the adapter from the GitHub Release, verifies its SHA-256, and runs
+Arabic/English confirmed/candidate/prompt-injection examples with validator checks.
+
+**Option 2: Local GPU (T4 or better).**
+
+```bash
+git clone https://github.com/Bodaxxt/ai-look.git
+cd ai-look
+pip install "transformers==4.53.3" "peft==0.16.0" "accelerate==1.8.1" "bitsandbytes==0.48.2" torch
+python scripts/try_qlora.py --download            # or: --adapter-path models/qlora-adapter-v4
+python scripts/try_qlora.py --download --batch 3  # batching = much lower amortized latency
+```
+
+Expected output: 3 JSON explanations (EN confirmed SQLi with citation, AR candidate
+XSS with `abstain=true`, EN confirmed SSRF where the injection inside the evidence is
+ignored and status/severity stay CONFIRMED/HIGH), validator checks all true, and
+`SUMMARY: 3/3`. Adapter SHA-256 must print
+`f0158ade1e281435594a53444041e2edb650ffeb7bbeba345360269663b455bb`.
+
+No GPU? CPU mode works (`--device cpu`) but expect minutes per example — use Colab instead.
+
+## Path B — Run the full system (UI + API + ML + RAG)
+
+Prereqs: Python 3.10+, Node 18+.
+
+```bash
+git clone https://github.com/Bodaxxt/ai-look.git
+cd ai-look
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements-dev.txt
+python -m api.server --port 8420                    # backend API (loopback)
+# in a second terminal:
+cd website && npm ci && npm run dev                 # UI on http://127.0.0.1:5173
+```
+
+Or one command: `bash scripts/run_trial.sh` (Linux/macOS) / `powershell scripts/run_trial.ps1` (Windows).
+
+Then in the UI open **AI Orchestration → AI Control Center**: every component shows
+Default / Optional / Experimental / Disabled with live health/readiness and evidence.
+Try the three presets in **Reports**: **Fastest** (cache lookup + deterministic report),
+**Balanced** (QLoRA+RAG → Groq → deterministic, validator + CWE citation filter),
+**Highest Accuracy** (same measured chain + live authoritative lookup).
+Critic and Multi-Agent are intentionally off by default — they lost on measured numbers.
+
+CLI checks (no UI needed):
+
+```bash
+python main.py enrichment-status     # ML/RAG/lookup/LLM stack status
+python main.py ml-benchmark          # classical ML triage fixture benchmark
+python main.py unified-benchmark     # deterministic vs +ML vs +ML/RAG vs agents
+python main.py lookup cwe CWE-89     # authoritative lookup
+python main.py scan-code tests/fixtures/code_lab --ml   # SAST/SCA + ML enrichment
+```
+
+Optional Groq fallback (interactive LLM reports): set `GROQ_API_KEY` in your
+environment (never commit it), then `python main.py llm-health --llm-profile groq-qwen`.
+Without a key everything still works: reports fall back to deterministic.
+
+## What is default vs optional
+
+| Default ON | Optional (opt-in) | Experimental / OFF |
+|---|---|---|
+| Deterministic verifier, Rules planner, Policy Gate, Classical ML triage, cache lookup, RAG, validator | QLoRA+RAG explainer (GPU endpoint or notebook), Groq fallback, live network lookup, Single-LLM proposer for unknown cases | Multi-Agent, Critic (repaired, unproven), new FP model (not shipped) |
+
+## Measured numbers (details in the PDF report)
+
+- Routing: Rules 36/40 (90%) beat ML and Multi-Agent.
+- Classical ML heldout: accuracy 0.807, macro-F1 0.713 (source-heldout weaker — documented).
+- QLoRA+RAG on 124 independent real findings: authoritative fields unchanged 0.976,
+  vs Base+RAG 0.097. Latency T4: batch=8 amortized p50 3.90s vs single 20.07s.
+
+## Troubleshooting
+
+- `bitsandbytes` CUDA errors: use the pinned versions above and a CUDA GPU; on
+  Windows prefer Colab/WSL2 for the adapter demo.
+- Adapter download fails: the same files live in `models/qlora-adapter-v4/` in the
+  repo; use `--adapter-path models/qlora-adapter-v4`.
+- UI empty / API errors: confirm backend is on port 8420 (`curl http://127.0.0.1:8420/api/v1/health`).
+- Groq 429: free-tier rate limit; deterministic fallback still produces the report.
+- License: base model Qwen2.5-1.5B-Instruct is Apache-2.0; project/adapter license
+  is a pending team decision — no terms asserted yet.

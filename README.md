@@ -16,6 +16,18 @@ AI Look combines deterministic security checks with structured evidence, finding
 
 ---
 
+## ▶ Try it — Team Leader Trial
+
+- **Fine-tuned QLoRA explainer in one click (Colab, free T4):** https://colab.research.google.com/github/Bodaxxt/ai-look/blob/main/notebooks/try_ai_look_qlora.ipynb
+- **Adapter download (GitHub Release):** https://github.com/Bodaxxt/ai-look/releases/tag/qlora-v4 — or use `models/qlora-adapter-v4/` in this repo.
+- **Full trial guide (English + Arabic):** [docs/TEAM_LEADER_TRIAL.md](docs/TEAM_LEADER_TRIAL.md)
+- **AI system report (PDF):** [docs/ai-system-report/AI-Look-AI-System-Report.pdf](docs/ai-system-report/AI-Look-AI-System-Report.pdf)
+
+```bash
+python scripts/try_qlora.py --download --batch 3   # QLoRA demo (GPU recommended)
+bash scripts/run_trial.sh                          # full system: API :8420 + UI :5173
+```
+
 ## Overview
 
 Security assessment tools often blur the distinction between a suspicious response and a verified vulnerability. AI Look keeps those stages separate. Authorized adapters execute bounded checks, retain request and response evidence, and report unverified observations as candidates. Only confirmed Core Findings enter the finding lifecycle and its AI analysis path.
