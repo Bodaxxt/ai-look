@@ -114,3 +114,24 @@ Without a key everything still works: reports fall back to deterministic.
   quota-limited demo, not permanent production serving.
 - Full fine-tuning comparison: **still queued/running on Kaggle** with an
   auto-repair monitor — not completed yet; results will be added when measured.
+
+## How the fine-tune is wired into the project (not a separate demo)
+
+The adapter weights are a separate artifact (GitHub Release / HF Space) — that
+is normal for model weights. **Inference is integrated into the project**: the
+Balanced / Highest Accuracy presets call the Space through the project's own
+explainer chain, and every response passes the same validator + CWE citation
+filter + authoritative-invariance checks as Groq.
+
+```text
+Scanner -> Deterministic Verifier -> Classical ML triage -> Authoritative Lookup
+        -> RAG (citations) -> QLoRA Space endpoint (ZeroGPU, Gradio queue API)
+        -> Validator + CWE citation filter -> Report (provenance recorded)
+Fallback: QLoRA Space -> Groq -> deterministic template
+Config:   AI_LOOK_QLORA_SPACE_URL (default: public Space)
+          AI_LOOK_QLORA_SPACE_ENABLED=0 disables it; no secrets needed.
+Verified: project chain generate() -> llm_used=true,
+          generator=llm:qlora-space:qwen2.5-1.5b-adapter-v4,
+          CONFIRMED/HIGH/CWE-89 unchanged, citation cwe-89-sqli#0,
+          prompt-injection in evidence flagged and ignored, ~27s live.
+```

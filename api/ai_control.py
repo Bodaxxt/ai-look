@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional
 PRESET_IDS = ("fastest", "balanced", "highest_accuracy")
 DEFAULT_PRESET = "fastest"  # matches pre-preset behaviour: cache lookup, deterministic report default
 
-_CHAIN = ["qlora-qwen25-1.5b", "groq-qwen", "deterministic"]
+_CHAIN = ["qlora-qwen25-1.5b", "qlora-space", "groq-qwen", "deterministic"]
 
 PRESETS: Dict[str, Dict[str, Any]] = {
     "fastest": {
@@ -44,12 +44,12 @@ PRESETS: Dict[str, Dict[str, Any]] = {
         "report": {"use_llm": True, "llm_profile": None, "chain": list(_CHAIN)},
         "batch_size": 8,
         "summary": (
-            "Single-LLM explainer chain QLoRA (batch=8 serving hint) -> Groq -> "
+            "Single-LLM explainer chain QLoRA endpoint -> QLoRA Space (ZeroGPU) -> Groq -> "
             "deterministic, cache-only lookup. Every attempt passes the structured "
             "validator + citation allowlist + CWE citation filter."
         ),
         "warnings": [
-            "QLoRA is skipped with an explicit reason until an adapter endpoint is configured and serving; Groq/deterministic then serve.",
+            "QLoRA runs inside the project via the public ZeroGPU Space endpoint by default (AI_LOOK_QLORA_SPACE_URL; disable with AI_LOOK_QLORA_SPACE_ENABLED=0). Visitor GPU quota is limited; Groq/deterministic fall back on quota/queue failure.",
             "Cache-only lookup can miss or serve stale authoritative facts.",
             "Batch size is a serving-side hint (vLLM continuous batching); the client still sends one report request at a time.",
         ],
@@ -68,7 +68,7 @@ PRESETS: Dict[str, Dict[str, Any]] = {
         "warnings": [
             "Network lookup is slower and makes outbound calls to authoritative sources for explicit finding identifiers only (never ML-suggested or evidence-mined ids).",
             "Batch=8 does not change accuracy: measured identical quality vs single-item (p50 3.90s/item amortized vs 20.07s single, real heldout n=124). It is a latency choice, not an accuracy knob.",
-            "QLoRA is skipped with an explicit reason until an adapter endpoint is configured and serving; Groq/deterministic then serve.",
+            "QLoRA runs inside the project via the public ZeroGPU Space endpoint by default (AI_LOOK_QLORA_SPACE_URL; disable with AI_LOOK_QLORA_SPACE_ENABLED=0). Visitor GPU quota is limited; Groq/deterministic fall back on quota/queue failure.",
         ],
     },
 }
@@ -128,6 +128,7 @@ def build_components(
     cfg = preset_config(preset)
     serving = (llm or {}).get("serving") or {}
     qlora = serving.get("qlora") or {}
+    qlora_space = serving.get("qlora_space") or {}
     groq = serving.get("groq") or {}
     model = enrichment.get("model") or {}
     if critic_env_enabled is None:
@@ -138,7 +139,7 @@ def build_components(
     ml_loaded = bool(enrichment.get("ml_enabled"))
     rag_on = bool(enrichment.get("rag_enabled"))
     lookup_mode = enrichment.get("lookup_mode") or cfg["lookup_mode"]
-    qlora_ready = bool(qlora.get("ready"))
+    qlora_ready = bool(qlora.get("ready") or qlora_space.get("ready"))
     groq_key = groq.get("api_key_present")
     use_llm = bool(cfg["report"]["use_llm"])
 
@@ -193,14 +194,16 @@ def build_components(
             "optional" if qlora_ready else "unavailable",
             qlora_ready,
             "ready" if qlora_ready else f"not_ready:{qlora.get('reason') or 'unknown'}",
-            "First link of the explainer chain when an endpoint actually serves the adapter; "
-            f"batch_size={cfg['batch_size']} serving hint (batch does not affect accuracy). "
-            + ("Endpoint serves the configured model." if qlora_ready
-               else "No adapter endpoint is serving right now, so the chain skips it with an explicit reason."),
+            "Explainer inside the project chain: Scanner -> Verifier -> ML -> Lookup/RAG -> "
+            "QLoRA Space endpoint -> validator/CWE filter -> report. Weights are a separate "
+            "artifact; inference is wired in. "
+            f"Space: {(qlora_space.get('config') or {}).get('url') or 'https://abdallah-8-ai-look-qlora-explainer.hf.space'} "
+            f"(readiness: {qlora_space.get('reason') or 'unknown'}; ZeroGPU visitor quota, demo not production). "
+            f"batch_size={cfg['batch_size']} serving hint for a self-hosted endpoint.",
             [] if qlora_ready else [
-                "Serve the adapter on a GPU endpoint (e.g. vLLM --enable-lora).",
-                "Set AI_LOOK_QLORA_BASE_URL (and AI_LOOK_QLORA_MODEL / AI_LOOK_QLORA_ADAPTER_PATH if needed) in the backend environment.",
-                "Restart the backend; readiness must report adapter_present=true before it is attempted.",
+                "Check the Space is Running on ZERO, or set AI_LOOK_QLORA_SPACE_URL to your Space.",
+                "Or serve the adapter yourself (vLLM --enable-lora) and set AI_LOOK_QLORA_BASE_URL.",
+                "Disable with AI_LOOK_QLORA_SPACE_ENABLED=0; Groq/deterministic then serve.",
             ],
             evidence="Real heldout n=124: QLoRA+RAG authoritative/JSON 0.976, remediation 0.633, injection 0.774 vs Base+RAG authoritative 0.097. Single p50 20.07s; batch=8 p50 3.90s/item, identical quality.",
         ),
@@ -225,7 +228,7 @@ def build_components(
         _component(
             "single_llm", "Single-LLM explainer (default design)", "default", use_llm,
             "ready" if use_llm else "disabled_by_preset",
-            "One validated LLM call per report through the QLoRA -> Groq -> deterministic chain. "
+            "One validated LLM call per report through the QLoRA -> QLoRA Space -> Groq -> deterministic chain. "
             + ("Active under the current preset." if use_llm
                else "Off under Fastest; apply Balanced or Highest accuracy to enable."),
             [] if use_llm else ["Apply the Balanced or Highest accuracy preset."],

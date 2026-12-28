@@ -433,3 +433,24 @@ Phases **0–25** are delivered sequentially via PRs #2–#24. See [`docs/adapte
 ## Contribution and license
 
 There is no `CONTRIBUTING.md` or `LICENSE` file in the repository. Contributions should preserve authorization, fail-closed behavior, evidence integrity, and candidate-versus-confirmed separation. No license terms are asserted by this README.
+
+## How the fine-tune is wired into the project (not a separate demo)
+
+The adapter weights are a separate artifact (GitHub Release / HF Space) — that
+is normal for model weights. **Inference is integrated into the project**: the
+Balanced / Highest Accuracy presets call the Space through the project's own
+explainer chain, and every response passes the same validator + CWE citation
+filter + authoritative-invariance checks as Groq.
+
+```text
+Scanner -> Deterministic Verifier -> Classical ML triage -> Authoritative Lookup
+        -> RAG (citations) -> QLoRA Space endpoint (ZeroGPU, Gradio queue API)
+        -> Validator + CWE citation filter -> Report (provenance recorded)
+Fallback: QLoRA Space -> Groq -> deterministic template
+Config:   AI_LOOK_QLORA_SPACE_URL (default: public Space)
+          AI_LOOK_QLORA_SPACE_ENABLED=0 disables it; no secrets needed.
+Verified: project chain generate() -> llm_used=true,
+          generator=llm:qlora-space:qwen2.5-1.5b-adapter-v4,
+          CONFIRMED/HIGH/CWE-89 unchanged, citation cwe-89-sqli#0,
+          prompt-injection in evidence flagged and ignored, ~27s live.
+```

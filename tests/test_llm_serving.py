@@ -109,7 +109,7 @@ def fake_server():
 
 
 def _env(base_url=None, **extra):
-    env = {"GROQ_API_KEY": "test-only"}
+    env = {"GROQ_API_KEY": "test-only", "AI_LOOK_QLORA_SPACE_ENABLED": "0"}
     if base_url:
         env["AI_LOOK_QLORA_BASE_URL"] = base_url
     env.update(extra)
@@ -227,7 +227,7 @@ def test_all_providers_fail_lands_on_deterministic_with_provenance(fake_server):
 
 
 def test_no_groq_key_and_no_adapter_is_deterministic():
-    chain = build_explainer_chain(environ={})
+    chain = build_explainer_chain(environ={"AI_LOOK_QLORA_SPACE_ENABLED": "0"})
     result = chain.generate(findings=FINDINGS, rag_results=RAG)
     assert result["llm_used"] is False
     assert "adapter_absent:not_configured" in result["fallback_reason"]

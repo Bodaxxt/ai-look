@@ -71,7 +71,7 @@ async def test_apply_preset_mutates_lookup_and_report_defaults(client):
     assert body["config"]["lookup_mode"] == "network"
     assert body["config"]["report"]["use_llm"] is True
     assert body["config"]["report"]["chain"] == [
-        "qlora-qwen25-1.5b", "groq-qwen", "deterministic"]
+        "qlora-qwen25-1.5b", "qlora-space", "groq-qwen", "deterministic"]
     # Really mutated, including the knowledge service offline flag.
     assert service.enricher().options.lookup_mode == "network"
     assert service.enricher().knowledge.offline is False

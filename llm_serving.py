@@ -26,7 +26,10 @@ here claims production readiness for weights that do not exist locally.
 """
 from __future__ import annotations
 
+import copy
+import json
 import os
+import re
 import threading
 from dataclasses import replace as _dc_replace
 import time
@@ -40,8 +43,14 @@ from llm_providers import LLMProviderProfile, get_profile, resolve_profile
 from llm_report import OpenAICompatibleLLM, generate_report
 
 QLORA_PROFILE = "qlora-qwen25-1.5b"
+SPACE_PROFILE = "qlora-space"
 GROQ_PROFILE = "groq-qwen"
-DEFAULT_CHAIN: Tuple[str, ...] = (QLORA_PROFILE, GROQ_PROFILE)
+DEFAULT_CHAIN: Tuple[str, ...] = (QLORA_PROFILE, SPACE_PROFILE, GROQ_PROFILE)
+# Public ZeroGPU demo serving the exact v4 adapter. The weights live as a
+# separate artifact (GitHub Release / Space), but inference is wired into
+# the project chain below: Scanner -> Verifier -> ML -> Lookup/RAG ->
+# QLoRA Space endpoint -> validator/CWE filter -> report.
+DEFAULT_SPACE_URL = "https://abdallah-8-ai-look-qlora-explainer.hf.space"
 
 # Files a PEFT adapter directory must contain to count as "weights present".
 ADAPTER_REQUIRED_FILES = ("adapter_config.json", "adapter_model.safetensors")
@@ -212,6 +221,193 @@ def adapter_readiness(
     result["adapter_present"] = True
     result["reason"] = "ready"
     return result
+
+
+@dataclass(frozen=True)
+class SpaceServingConfig:
+    """HF ZeroGPU Space (Gradio queue API) serving the QLoRA adapter."""
+
+    url: str = DEFAULT_SPACE_URL
+    enabled: bool = True
+    timeout_seconds: float = 180.0
+    max_findings: int = 5
+
+    @classmethod
+    def from_env(cls, environ: Optional[Mapping[str, str]] = None) -> "SpaceServingConfig":
+        env = os.environ if environ is None else environ
+        url = (env.get("AI_LOOK_QLORA_SPACE_URL") or "").strip() or DEFAULT_SPACE_URL
+        raw_enabled = (env.get("AI_LOOK_QLORA_SPACE_ENABLED") or "").strip().lower()
+        enabled = raw_enabled not in {"0", "false", "no", "off"}
+        try:
+            timeout = float((env.get("AI_LOOK_QLORA_SPACE_TIMEOUT_SECONDS") or "180").strip())
+        except ValueError:
+            timeout = 180.0
+        return cls(url=url.rstrip("/"), enabled=enabled,
+                   timeout_seconds=min(max(timeout, 5.0), 600.0))
+
+    def public_dict(self) -> Dict[str, Any]:
+        return {"enabled": self.enabled, "url": self.url,
+                "timeout_seconds": self.timeout_seconds,
+                "kind": "huggingface_zerogpu_gradio_demo",
+                "quota": "visitor GPU quota (~5 min/day free); demo, not production"}
+
+
+def space_readiness(config: Optional[SpaceServingConfig] = None, *,
+                    probe: bool = True, probe_timeout_seconds: float = 8.0,
+                    transport: Optional[httpx.BaseTransport] = None,
+                    trust_env: bool = False,
+                    proxy: Optional[str] = None) -> Dict[str, Any]:
+    cfg = config or SpaceServingConfig.from_env()
+    result: Dict[str, Any] = {"provider": SPACE_PROFILE, "healthy": True,
+        "ready": False, "adapter_present": False, "endpoint_reachable": False,
+        "model_served": False, "status_code": None, "reason": None,
+        "config": cfg.public_dict()}
+    if not cfg.enabled:
+        result["reason"] = "disabled_by_env"; return result
+    if not probe:
+        result["reason"] = "not_probed"; return result
+    try:
+        kwargs: Dict[str, Any] = {"timeout": min(probe_timeout_seconds, cfg.timeout_seconds),
+                                  "trust_env": trust_env, "transport": transport}
+        if proxy:
+            kwargs["proxy"] = proxy
+        with httpx.Client(**kwargs) as client:
+            response = client.get(f"{cfg.url}/gradio_api/info")
+        result["status_code"] = response.status_code
+        result["endpoint_reachable"] = response.status_code < 500
+        if response.status_code >= 400:
+            result["reason"] = f"http_{response.status_code}"; return result
+        endpoints = (response.json().get("named_endpoints") or {})
+        result["model_served"] = "/explain" in endpoints
+        if not result["model_served"]:
+            result["reason"] = "explain_endpoint_missing"; return result
+    except Exception as exc:
+        result["reason"] = f"endpoint_unreachable:{type(exc).__name__}"; return result
+    result.update(ready=True, adapter_present=True, reason="ready")
+    return result
+
+
+class QLoRASpaceLLM(OpenAICompatibleLLM):
+    """Adapter transport: project report prompt -> Space /explain per finding.
+
+    Parses the deterministic fallback + untrusted findings/RAG that
+    ``generate_report`` embeds, calls the Gradio queue API, and returns a
+    StructuredReport JSON built on the fallback skeleton with only
+    explanation/remediation/citations replaced. Authoritative fields are
+    copied from the fallback, then the normal validator + CWE citation
+    filter still judge the result. ``transport`` (tests) receives the
+    Gradio ``data`` list and returns the explain dict.
+    """
+
+    def __init__(self, config: Optional[SpaceServingConfig] = None, *,
+                 transport: Optional[Callable[[List[Any]], Dict[str, Any]]] = None,
+                 trust_env: bool = False, proxy: Optional[str] = None):
+        cfg = config or SpaceServingConfig.from_env()
+        super().__init__(enabled=cfg.enabled, base_url=cfg.url,
+                         model="qlora-space:qwen2.5-1.5b-adapter-v4",
+                         timeout=cfg.timeout_seconds, trust_env=trust_env,
+                         proxy=proxy, api_key="", provider=SPACE_PROFILE)
+        self.space_config = cfg
+        self.space_transport = transport
+
+    def health_check(self) -> Dict[str, Any]:
+        ready = space_readiness(self.space_config)
+        return {"provider": self.provider, "enabled": self.enabled,
+                "base_url": self.base_url, "model": self.model,
+                "api_key_present": False,
+                "reachable": ready["endpoint_reachable"],
+                "status_code": ready["status_code"], "error": ready["reason"]}
+
+    def _explain(self, data: List[Any]) -> Dict[str, Any]:
+        if self.space_transport is not None:
+            out = self.space_transport(data)
+            if not isinstance(out, dict):
+                raise ValueError("space transport returned non-object")
+            return out
+        kwargs: Dict[str, Any] = {"timeout": self.timeout, "trust_env": self.trust_env}
+        if self.proxy:
+            kwargs["proxy"] = self.proxy
+        with httpx.Client(**kwargs) as client:
+            resp = client.post(f"{self.base_url}/gradio_api/call/explain",
+                               json={"data": data})
+            resp.raise_for_status()
+            event_id = resp.json().get("event_id")
+            if not event_id:
+                raise ValueError("space returned no event_id")
+            with client.stream("GET",
+                    f"{self.base_url}/gradio_api/call/explain/{event_id}") as stream:
+                stream.raise_for_status()
+                event, payload = None, None
+                for line in stream.iter_lines():
+                    if line.startswith("event:"):
+                        event = line[6:].strip()
+                    elif line.startswith("data:"):
+                        payload = line[5:].strip()
+                        if event == "complete":
+                            parsed = json.loads(payload)
+                            out = parsed[0] if isinstance(parsed, list) and parsed else parsed
+                            if not isinstance(out, dict):
+                                raise ValueError("space explain returned non-object")
+                            return out
+                        if event == "error":
+                            raise RuntimeError(f"space_error:{payload[:200]}")
+        raise RuntimeError("space stream ended without complete event")
+
+    def complete_json(self, messages: List[Dict[str, str]]) -> str:
+        if not self.enabled:
+            raise RuntimeError("QLoRA Space provider disabled")
+        user = next((m.get("content", "") for m in reversed(messages)
+                     if m.get("role") == "user"), "")
+        fb_match = re.search(r"Fallback schema example: (\{.*\})\n<untrusted_data>",
+                             user, re.S)
+        un_match = re.search(r"<untrusted_data>\n(.*)\n</untrusted_data>", user, re.S)
+        if not fb_match or not un_match:
+            raise ValueError("space provider: report prompt shape not recognised")
+        report = json.loads(fb_match.group(1))
+        untrusted = json.loads(un_match.group(1))
+        findings = untrusted.get("findings") or []
+        rag = untrusted.get("rag_results") or []
+        allowed = set(untrusted.get("allowed_citations") or [])
+        language = report.get("language") or "en"
+        summaries = {row.get("finding_id"): row
+                     for row in report.get("finding_summaries") or []}
+        abstained = False
+        for finding in findings[: self.space_config.max_findings]:
+            cwe = str(finding.get("cwe_id") or "")
+            cite = next((r for r in rag if cwe and cwe.upper() in
+                         [str(c).upper() for c in (r.get("cwe_ids") or [])]), None)
+            if cite is None and rag:
+                cite = rag[0]
+            severity = str(finding.get("severity") or "LOW").upper()
+            if severity not in {"CRITICAL", "HIGH", "MEDIUM", "LOW"}:
+                severity = "LOW"
+            status = "CONFIRMED" if str(finding.get("status")).upper() == "CONFIRMED" else "CANDIDATE"
+            evidence = " ".join(finding.get("evidence") or [])[:1000] or str(finding.get("type") or "")
+            out = self._explain([
+                status, severity, cwe or "CWE-unknown",
+                str(finding.get("ml_class") or finding.get("type") or "finding")[:80],
+                language if language in {"en", "ar"} else "en", evidence,
+                str((cite or {}).get("citation_id") or ""),
+                str((cite or {}).get("text") or "")[:800],
+            ])
+            if out.get("raw") and not out.get("explanation"):
+                raise ValueError("space explain returned unparsed raw text")
+            summary = summaries.get(finding.get("id"))
+            if summary is None:
+                continue
+            if str(out.get("explanation") or "").strip():
+                summary["explanation"] = str(out["explanation"])[:4000]
+            remediation = str(out.get("remediation") or "").strip()
+            if remediation:
+                summary["remediation_steps"] = [remediation[:1000]]
+            citations = [c for c in (out.get("citations") or []) if c in allowed]
+            if citations:
+                summary["citations"] = citations
+            abstained = abstained or bool(out.get("abstain"))
+        report["abstained"] = bool(report.get("abstained") or abstained)
+        report["citations"] = sorted({c for row in summaries.values()
+                                       for c in (row.get("citations") or [])} & allowed)
+        return json.dumps(report, ensure_ascii=False)
 
 
 class CircuitBreaker:
@@ -465,6 +661,20 @@ def build_explainer_chain(
             breaker=breakers.get(QLORA_PROFILE) or CircuitBreaker(),
         ))
 
+    space_cfg = SpaceServingConfig.from_env(env)
+    space_ready = space_readiness(space_cfg, probe=probe_adapter, trust_env=trust_env, proxy=proxy)
+    if space_ready["ready"] or (not probe_adapter and space_cfg.enabled):
+        slots.append(ProviderSlot(
+            SPACE_PROFILE,
+            QLoRASpaceLLM(space_cfg, transport=transports.get(SPACE_PROFILE),
+                          trust_env=trust_env, proxy=proxy),
+            breaker=breakers.get(SPACE_PROFILE) or CircuitBreaker()))
+    else:
+        slots.append(ProviderSlot(
+            SPACE_PROFILE, None,
+            skip_reason=f"space_absent:{space_ready['reason']}",
+            breaker=breakers.get(SPACE_PROFILE) or CircuitBreaker()))
+
     groq = resolve_profile(GROQ_PROFILE, env)
     slots.append(_slot_from_profile(
         groq, environ=env, trust_env=trust_env, proxy=proxy,
@@ -486,10 +696,12 @@ def serving_status(
     if batch_size is not None:
         cfg = _dc_replace(cfg, batch_size=min(max(int(batch_size), 1), 64))
     readiness = adapter_readiness(cfg, environ=env, probe=probe)
+    space = space_readiness(SpaceServingConfig.from_env(env), probe=probe)
     groq = resolve_profile(GROQ_PROFILE, env)
     return {
-        "chain": [QLORA_PROFILE, GROQ_PROFILE, "deterministic"],
+        "chain": [QLORA_PROFILE, SPACE_PROFILE, GROQ_PROFILE, "deterministic"],
         "qlora": readiness,
+        "qlora_space": space,
         "groq": {
             "provider": GROQ_PROFILE,
             "model": groq.model,
@@ -512,6 +724,8 @@ def serving_status(
         "production_claim": (
             "adapter served by configured endpoint"
             if readiness["adapter_present"]
+            else "adapter served by public ZeroGPU Space demo (quota-limited, not production)"
+            if space["adapter_present"]
             else "no adapter weights served; Groq/deterministic only"
         ),
     }
