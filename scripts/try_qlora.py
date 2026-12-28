@@ -57,15 +57,22 @@ def sha256(path):
             h.update(chunk)
     return h.hexdigest()
 
+def extract_zip(zip_path, dest):
+    with zipfile.ZipFile(zip_path) as z:
+        for info in z.infolist():
+            name = info.filename.replace("\\", "/")
+            target = dest / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not name.endswith("/"):
+                target.write_bytes(z.read(info.filename))
+
 def download_adapter(dest: Path) -> Path:
     dest.mkdir(parents=True, exist_ok=True)
     zip_path = dest / "ai-look-qlora-v4-adapter.zip"
     try:
         print(f"Downloading adapter zip from GitHub Release:\n  {RELEASE_ZIP}")
         urllib.request.urlretrieve(RELEASE_ZIP, zip_path)
-        with zipfile.ZipFile(zip_path) as z:
-            z.extractall(dest)
-        # zip contains qlora-adapter-v4/ folder
+        extract_zip(zip_path, dest)
         inner = dest / "qlora-adapter-v4"
         if inner.is_dir():
             return inner
@@ -83,8 +90,7 @@ def download_adapter(dest: Path) -> Path:
         with open(zip_path, "wb") as out:
             for part in parts:
                 out.write(part.read_bytes())
-        with zipfile.ZipFile(zip_path) as z:
-            z.extractall(dest)
+        extract_zip(zip_path, dest)
         inner = dest / "qlora-adapter-v4"
         return inner if inner.is_dir() else dest
     print("Falling back to raw files from the repo.")
