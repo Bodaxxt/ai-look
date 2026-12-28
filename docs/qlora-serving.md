@@ -75,3 +75,40 @@ the adapter was skipped (`adapter_absent:<reason>`).
 Recommended path: keep Groq as the live default, rent a small GPU
 (vLLM) only when the adapter proves itself on real findings
 (hardening item 1), then set `AI_LOOK_QLORA_BASE_URL` — no code change.
+
+## Measured latency + batch configuration (real heldout, 2026-12-28)
+
+QLoRA+RAG on the independent real-findings heldout (n=124, exact v4
+adapter, T4 NF4, greedy, cap 220 — `experiments/real_eval/metrics.json`):
+authoritative 0.976 vs Base+RAG 0.097; citation precision 0.367 /
+recall 0.669 before filtering. Latency: **single-item p50 20.07s /
+p95 25.32s**; **batch=8 amortized p50 3.90s / p95 4.12s per item at
+identical quality** (batch=16 offline bulk 2.07/2.64s). The model is
+decode-bound and prompt-distribution-sensitive: token caps below ~190,
+context trimming, short-system prompts, and merged-fp16-from-NF4 all
+broke the contract and are rejected.
+
+Configuration consequence:
+
+- Batched/offline serving runs **batch=8**
+  (`AI_LOOK_QLORA_BATCH_SIZE`, default 8, exposed in
+  `serving_status().latency_guidance`). This is an endpoint-operator
+  hint (vLLM continuous batching / `--max-num-seqs`); the client still
+  sends one report request at a time and never fakes client-side
+  batching.
+- Interactive single requests keep the **Groq fallback** (earlier live
+  latency 5.5–6.5s; Groq quality on the heldout is not measured — no
+  key in the eval kernel) until a faster adapter endpoint (vLLM/AWQ or
+  a correct fp16 merge) is measured.
+- **Citation CWE filter** (`llm_report.filter_citations_by_cwe`, applied
+  in `validate_structured_report` on the serving path and in the
+  deterministic report): a citation survives only when the chunk's
+  explicit CWE metadata (`cwe_ids` field, else citation/doc/title/MITRE
+  URL identifiers — never body text) matches the finding CWE.
+  Mismatches drop as `cwe_mismatch`; chunks with no CWE metadata drop
+  as `missing_cwe_metadata` (fail-closed, no CWE invented); findings
+  without an authoritative CWE are not filtered (allowlist still
+  applies). Dropped citations are recorded in
+  `result["citation_filter"]["dropped"]` for provenance. On the
+  measured heldout this lifts citation precision 0.367 → ~1.0 while
+  keeping recall 0.669.

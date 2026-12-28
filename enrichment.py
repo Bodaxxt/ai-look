@@ -107,6 +107,7 @@ def _trim_citation(row: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "citation_id": row.get("citation_id"),
         "doc_id": row.get("doc_id"),
+        "cwe_ids": list(row.get("cwe_ids") or []),
         "title": row.get("title"),
         "text": str(row.get("text") or "")[:900],
         "score": row.get("score"),

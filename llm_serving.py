@@ -60,6 +60,16 @@ class AdapterServingConfig:
     timeout_seconds: float = 60.0
     api_key_env: str = "AI_LOOK_QLORA_API_KEY"
     enabled: bool = False
+    # Measured on the real heldout (n=124, T4 NF4): single-item
+    # QLoRA+RAG p50 20.07s / p95 25.32s; batch=8 amortized
+    # p50 3.90s / p95 4.12s per item at identical quality.  Batched /
+    # offline serving should therefore run batch=8 (batch=16 offline
+    # bulk: 2.07/2.64s); interactive single requests stay on the Groq
+    # fallback until a faster adapter endpoint is measured.  This is a
+    # serving-side hint for the endpoint operator (vLLM continuous
+    # batching / --max-num-seqs); the client still sends one report
+    # request at a time and never fakes batching client-side.
+    batch_size: int = 8
 
     @classmethod
     def from_env(cls, environ: Optional[Mapping[str, str]] = None) -> "AdapterServingConfig":
@@ -71,6 +81,11 @@ class AdapterServingConfig:
         except ValueError:
             timeout = 60.0
         timeout = min(max(timeout, 1.0), 600.0)
+        try:
+            batch_size = int((env.get("AI_LOOK_QLORA_BATCH_SIZE") or "8").strip())
+        except ValueError:
+            batch_size = 8
+        batch_size = min(max(batch_size, 1), 64)
         return cls(
             base_url=base_url.rstrip("/") if base_url else None,
             model=(env.get("AI_LOOK_QLORA_MODEL") or "").strip()
@@ -82,6 +97,7 @@ class AdapterServingConfig:
             # Explicit opt-in: configuring an endpoint is the opt-in; the
             # bare flag without a URL is not enough to call anything.
             enabled=bool(base_url) or _truthy(env.get("AI_LOOK_QLORA_ENABLED")),
+            batch_size=batch_size,
         )
 
     def api_key(self, environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
@@ -110,6 +126,7 @@ class AdapterServingConfig:
             "adapter_path": self.adapter_path,
             "adapter_weights_present": self.adapter_weights_present(),
             "timeout_seconds": self.timeout_seconds,
+            "batch_size": self.batch_size,
             "api_key_env": self.api_key_env,
             "api_key_present": bool(self.api_key()),
         }
@@ -469,7 +486,16 @@ def serving_status(
             "timeout_seconds": groq.timeout_seconds,
         },
         "deterministic_fallback": True,
-        "validator": "structured_report+citation_allowlist",
+        "validator": "structured_report+citation_allowlist+citation_cwe_filter",
+        "latency_guidance": {
+            "qlora_single_item_p50_s": 20.07,
+            "qlora_single_item_p95_s": 25.32,
+            "qlora_batch8_amortized_p50_s": 3.90,
+            "qlora_batch8_amortized_p95_s": 4.12,
+            "recommended_batch_size": cfg.batch_size,
+            "interactive_single_request": "groq fallback until a faster adapter endpoint is measured",
+            "source": "real heldout n=124, T4 NF4 (experiments/real_eval/metrics.json)",
+        },
         "production_claim": (
             "adapter served by configured endpoint"
             if readiness["adapter_present"]

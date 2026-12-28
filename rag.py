@@ -27,6 +27,31 @@ STOPWORDS = {
 # Short original remediation summaries written for AI Look.  They point to the
 # authoritative CWE record for the full definition; they do not reproduce CWE
 # catalogue text.
+_CWE_TOKEN_RE = re.compile(r"(?i)\bcwe[-_ ]?(\d{1,5})\b")
+
+
+def _document_cwe_ids(doc: Dict[str, Any]) -> List[str]:
+    """Explicit CWE metadata for a document; never inferred from body text."""
+    found = set()
+    for key in ("cwe_id", "cwe", "cwe_ids", "cwes"):
+        value = doc.get(key)
+        values = value if isinstance(value, (list, tuple, set)) else [value]
+        for item in values:
+            if item is None:
+                continue
+            text = str(item).strip()
+            if text.isdigit():
+                found.add(f"CWE-{int(text)}")
+            else:
+                found.update(f"CWE-{int(m)}" for m in _CWE_TOKEN_RE.findall(text))
+    if not found:
+        for key in ("id", "title"):
+            value = doc.get(key)
+            if isinstance(value, str):
+                found.update(f"CWE-{int(m)}" for m in _CWE_TOKEN_RE.findall(value))
+    return sorted(found)
+
+
 SEED_DOCUMENTS: List[Dict[str, Any]] = [
     {
         "id": "cwe-89-sqli", "title": "CWE-89 SQL Injection remediation",
@@ -230,6 +255,7 @@ class RagIndex:
                     {
                         "chunk_id": f"{doc_id}#{chunk_index}",
                         "doc_id": doc_id,
+                        "cwe_ids": _document_cwe_ids(doc),
                         "title": title,
                         "source": str(doc.get("source") or "unknown")[:200],
                         "license": str(doc.get("license") or "unknown - review before redistribution")[:300],
@@ -396,6 +422,7 @@ class RagIndex:
                 {
                     "citation_id": chunk["chunk_id"],
                     "doc_id": chunk["doc_id"],
+                    "cwe_ids": list(chunk.get("cwe_ids") or []),
                     "title": chunk["title"],
                     "source": chunk["source"],
                     "license": chunk["license"],
